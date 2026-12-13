@@ -1,0 +1,4 @@
+# Minecraft world, server configuration, logs and downloaded plugin jars
+/server-data/
+*.jar
+*.log

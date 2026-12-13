@@ -1,0 +1,25 @@
+services:
+  minecraft:
+    image: itzg/minecraft-server:java21
+    container_name: paper-minecraft
+    restart: unless-stopped
+    ports:
+      - "25565:25565"
+    environment:
+      EULA: "TRUE"
+      TYPE: PAPER
+      VERSION: "1.21.11"
+      ONLINE_MODE: "FALSE"
+      MEMORY: "4G"
+      MAX_PLAYERS: "20"
+      MOTD: "Paper 1.21.11"
+      DIFFICULTY: normal
+      ENABLE_WHITELIST: "TRUE"
+      # Replace with allowed player names, comma-separated.
+      WHITELIST: "YourMinecraftName"
+      # AuthMe Reloaded: version with a Paper build for modern Minecraft.
+      PLUGINS: https://github.com/AuthMe/AuthMeReloaded/releases/download/6.0.1/AuthMe-6.0.1-Paper.jar
+    volumes:
+      - ./server-data:/data
+    stdin_open: true
+    tty: true
