@@ -1,4 +1,15 @@
-# Minecraft world, server configuration, logs and downloaded plugin jars
+# Docker server data
 /server-data/
+
+# Direct Paper server downloads and runtime data
+/server/paper.jar
+/server/plugins/*.jar
+/server/plugins/AuthMe/
+/server/world*/
+/server/logs/
+/server/usercache.json
+/server/whitelist.json
+/server/ops.json
+
 *.jar
 *.log

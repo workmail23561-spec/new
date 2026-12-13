@@ -1,0 +1,2 @@
+# Read https://www.minecraft.net/eula first. If you agree, change this to eula=true.
+eula=false
