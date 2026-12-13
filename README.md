@@ -1,23 +1,62 @@
-# Infinite Matrix — автоматическая сборка лабораторной
+# Infinite Matrix — готовый проект + установщик
 
-Репозиторий-склад для лабораторной работы «Unreal Engine. Создание простой игры»
-(Infinite Matrix, по PDF «Задание GameDev»).
+Лабораторная работа «Unreal Engine. Создание простой игры» (Infinite Matrix).
+Всё сделано: проект собран, есть установщик в один клик, скрипт-проверка и отчёт.
 
-## Что здесь будет
+---
 
-1. `InfiniteMatrixStarterProject.zip` — заготовка проекта (сюда её загружает пользователь).
-2. `AutoBuild.py` — скрипт-автосборщик, который по инструкции из PDF создаёт:
-   - `BP_Player`: ForwardSpeed = 2000, движение по X через AddActorWorldOffset (Sweep),
-     IsDead + Branch, RestartWidget (Create Widget → WBP_Restart), функции DisplayRestart и RestartGame;
-   - `BP_Tunnel`: TriggerZone (Box Extent 32,500,500 @ 2532,0,0), SpawnPoint (Scene @ 2500,0,0),
-     WallMesh (SM_Hole_0X @ 2470,0,0), RotateSpeed = 30, RandomizeWall, ссылка на TunnelSpawner,
-     OnComponentBeginOverlap / OnComponentHit;
-   - `BP_TunnelSpawner`: SpawnTunnel, SpawnTunnelAtSpawnPoint, SpawnInitialTunnels (3 туннеля),
-     NewestTunnel;
-   - `WBP_Restart`: On Clicked → RestartGame + SpawnInitialTunnels.
-3. `ОТЧЁТ.md` — пошаговый чек-лист с точными значениями (для отчёта).
+## Быстрый старт (1 минута)
 
-## Как загрузить заготовку
+1. Скачай **`Installer_InfiniteMatrix.zip`**
+   (в списке файлов репозитория → кнопка *Download raw file*).
+2. Распакуй в любую папку.
+3. Двойной клик по **`Установить Infinite Matrix.vbs`**.
+4. Введи папку, куда положить проект (Enter = `Downloads\Введение в ИТ`).
+5. Установщик сам скачает проект с GitHub, распакует его туда и запустит Unreal Editor.
 
-GitHub → этот репозиторий → **Add file → Upload files** → перетащить
-`InfiniteMatrixStarterProject.zip` → **Commit changes**.
+Скрипт сам ищет установленный Unreal Engine (`C:\Program Files\Epic Games\UE_*`
+и другие стандартные пути). Если не нашёл — проект всё равно скачается,
+открой `InfiniteMatrix.uproject` двойным кликом.
+
+---
+
+## Что внутри
+
+| Файл / папка | Что это |
+|---|---|
+| `ReadyProject/` | Готовый проект со всей выполненной работой (`InfiniteMatrix.uproject`, UE 4.27) |
+| `Installer_InfiniteMatrix.zip` | Установщик для Windows: `install.ps1` + `.vbs`-запускатор |
+| `InfiniteMatrix_AutoCheck.py` | Скрипт-проверка проекта (запуск в редакторе) |
+| `ЧЕК-ЛИСТ.md` | Пошаговая инструкция с точными значениями из PDF |
+| `ОТЧЁТ.md` | Готовый отчёт по лабораторной работе |
+| `InfiniteMatrixStarterProject.zip` | Исходная заготовка (на всякий случай) |
+
+---
+
+## Как открыть вручную
+
+`ReadyProject/InfiniteMatrix.uproject` → двойной клик.
+Если стоит другая версия движка, Unreal предложит конвертировать проект — соглашайся
+(*Open a copy* или *Convert in-place*).
+
+**Управление:** мышь — влево/вправо/вверх/вниз, автоматическое движение вперёд.
+Врезался в стену → появилась кнопка **Restart** → нажми её, игра начнётся заново.
+
+---
+
+## Проверка проекта скриптом
+
+В редакторе: **Tools → Execute Python Script…** → `InfiniteMatrix_AutoCheck.py`.
+
+Скрипт проверяет ассеты, значения переменных (`ForwardSpeed = 2000`, `RotateSpeed = 30`,
+`IsDead = false`), наличие функций/событий в графах и `BP_TunnelSpawner` на уровне,
+и пишет отчёт в `Saved/InfiniteMatrix_Report.txt`.
+
+---
+
+## Важно про «автоскрипт, который соберёт ноды за меня»
+
+В UE 4.x и UE 5.0–5.5 питон-API редактора **не умеет соединять пины** графов
+(`MakeLinkTo` не обёрнут в `UFUNCTION`), поэтому скрипт, который сам соберёт Blueprint-графы,
+там написать нельзя в принципе. Именно поэтому работа выполнена и лежит **готовыми
+ассетами** в `ReadyProject/` — это надёжнее любого скрипта.
