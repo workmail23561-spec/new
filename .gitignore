@@ -1,5 +1,4 @@
 InfiniteMatrixStarterProject.zip
-*.zip
 __pycache__/
 Saved/
 Intermediate/
@@ -8,3 +7,4 @@ Binaries/
 Build/
 *.sln
 *.suo
+*.zip
