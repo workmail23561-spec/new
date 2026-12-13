@@ -144,14 +144,12 @@ if (-not ($whitelist | Where-Object { $_.name -ieq $playerName })) {
     Set-Content -Path $whitelistPath -Value $whitelistJson -Encoding ASCII
 }
 
-if (-not (Test-Path $launcherPath)) {
-    @'
+@'
 @echo off
 cd /d "%~dp0"
 java -Xms2G -Xmx4G -jar paper.jar --nogui
 pause
 '@ | Set-Content -Path $launcherPath -Encoding ASCII
-}
 
 Write-Host ''
 Write-Host 'Setup complete. Paper and AuthMe are ready.'
