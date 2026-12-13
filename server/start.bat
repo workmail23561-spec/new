@@ -10,14 +10,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-findstr /I /R "^eula=true$" eula.txt >nul 2>nul
-if errorlevel 1 (
-  echo First, read the Minecraft EULA at https://www.minecraft.net/eula
-  echo If you agree, edit eula.txt and change eula=false to eula=true, then run this file again.
-  pause
-  exit /b 1
-)
-
+rem Paper itself enforces eula.txt and stops if eula=false.
 set "PSEXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PSEXE%" (
   echo ERROR: Windows PowerShell was not found at "%PSEXE%".
