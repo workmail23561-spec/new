@@ -96,7 +96,7 @@ else {
     Write-Host 'AuthMe.jar already exists; keeping it.'
 }
 
-# Create safe defaults only if this is a new server directory; preserve existing settings/worlds.
+# Set the required offline-mode/authentication flags while preserving other user settings.
 if (-not (Test-Path $propertiesPath)) {
     @'
 server-port=25565
@@ -107,7 +107,7 @@ difficulty=easy
 gamemode=survival
 online-mode=false
 enforce-secure-profile=false
-white-list=true
+white-list=false
 spawn-protection=16
 view-distance=8
 simulation-distance=6
@@ -115,33 +115,21 @@ enable-rcon=false
 enable-query=false
 '@ | Set-Content -Path $propertiesPath -Encoding ASCII
 }
-
-# Ask for the offline-mode player name and add its correct offline UUID to whitelist.json.
-do {
-    $playerName = (Read-Host 'Minecraft nickname to allow on this server (3-16 letters, numbers, underscore)').Trim()
-} while ($playerName -notmatch '^[A-Za-z0-9_]{3,16}$')
-
-$md5 = [System.Security.Cryptography.MD5]::Create()
-try {
-    $uuidBytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("OfflinePlayer:$playerName"))
-}
-finally {
-    $md5.Dispose()
-}
-$uuidBytes[6] = ($uuidBytes[6] -band 0x0F) -bor 0x30
-$uuidBytes[8] = ($uuidBytes[8] -band 0x3F) -bor 0x80
-$uuidHex = [BitConverter]::ToString($uuidBytes).Replace('-', '').ToLowerInvariant()
-$playerUuid = '{0}-{1}-{2}-{3}-{4}' -f $uuidHex.Substring(0, 8), $uuidHex.Substring(8, 4), $uuidHex.Substring(12, 4), $uuidHex.Substring(16, 4), $uuidHex.Substring(20, 12)
-$whitelistPath = Join-Path $serverDir 'whitelist.json'
-$whitelist = @()
-if (Test-Path $whitelistPath) {
-    $loaded = Get-Content -Raw $whitelistPath | ConvertFrom-Json
-    if ($null -ne $loaded) { $whitelist = @($loaded) }
-}
-if (-not ($whitelist | Where-Object { $_.name -ieq $playerName })) {
-    $whitelist += [PSCustomObject]@{ uuid = $playerUuid; name = $playerName }
-    $whitelistJson = ConvertTo-Json -InputObject $whitelist -Depth 4
-    Set-Content -Path $whitelistPath -Value $whitelistJson -Encoding ASCII
+else {
+    $properties = @(Get-Content $propertiesPath)
+    foreach ($requiredSetting in @('online-mode=false', 'enforce-secure-profile=false', 'white-list=false')) {
+        $key = $requiredSetting.Substring(0, $requiredSetting.IndexOf('='))
+        $pattern = '^\s*' + [Regex]::Escape($key) + '\s*='
+        $found = $false
+        for ($i = 0; $i -lt $properties.Count; $i++) {
+            if ($properties[$i] -match $pattern) {
+                $properties[$i] = $requiredSetting
+                $found = $true
+            }
+        }
+        if (-not $found) { $properties += $requiredSetting }
+    }
+    Set-Content -Path $propertiesPath -Value $properties -Encoding ASCII
 }
 
 @'
@@ -153,10 +141,10 @@ pause
 
 Write-Host ''
 Write-Host 'Setup complete. Paper and AuthMe are ready.'
-Write-Host 'The whitelist includes the nickname you entered.'
+Write-Host 'Offline mode is enabled (online-mode=false); whitelist is disabled (white-list=false).'
 Write-Host 'For future starts, double-click start.bat.'
 Write-Host 'AuthMe: register with /register <password> <password>; later use /login <password>.'
-Write-Host 'Offline mode is not suitable for an unrestricted public server; keep the whitelist enabled.'
+Write-Host 'Security: without a whitelist, anyone can join and try to register a nickname. Do not expose this server publicly unless you understand that risk.'
 Write-Host ''
 Write-Host 'Starting the server now. Type stop in this window to shut it down safely.'
 & java -Xms2G -Xmx4G -jar $paperPath --nogui
