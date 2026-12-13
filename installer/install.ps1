@@ -17,6 +17,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try { $Host.UI.RawUI.WindowTitle = "Infinite Matrix - установка" } catch {}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
@@ -94,7 +95,7 @@ try {
 
     if (Test-Path $dest) {
         $stamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
-        $old = "$dest_old_$stamp"
+        $old = "${dest}_old_$stamp"
         Say "Папка уже существует - старую сохраняю как:" 'Yellow'
         Say "  $old" 'DarkGray'
         Move-Item -Path $dest -Destination $old -Force
