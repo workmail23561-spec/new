@@ -55,8 +55,12 @@ if ([string]::IsNullOrWhiteSpace($Engine)) {
     $found = $found | Sort-Object Name -Descending
     if ($found.Count -gt 0) {
         foreach ($v in $found) {
-            $exe = Join-Path $v.FullName "Engine\Binaries\Win64\UnrealEditor.exe"
-            if (Test-Path $exe) { $Engine = $exe; break }
+            $candidates = @(
+                (Join-Path $v.FullName "Engine\Binaries\Win64\UnrealEditor.exe"),   # UE5
+                (Join-Path $v.FullName "Engine\Binaries\Win64\UE4Editor.exe")       # UE4
+            )
+            $hit = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($hit) { $Engine = $hit; break }
         }
     }
 }
