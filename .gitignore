@@ -11,5 +11,18 @@
 /server/whitelist.json
 /server/ops.json
 
+# Runtime files created when setup-server.ps1 is run from the repository root
+/eula.txt
+/server.properties
+/start.bat
+/world*/
+/plugins/AuthMe/
+/libraries/
+/cache/
+/logs/
+/whitelist.json
+/ops.json
+/usercache.json
+
 *.jar
 *.log
