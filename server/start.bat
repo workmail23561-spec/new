@@ -18,9 +18,17 @@ if errorlevel 1 (
   exit /b 1
 )
 
+set "PSEXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PSEXE%" (
+  echo ERROR: Windows PowerShell was not found at "%PSEXE%".
+  echo You can open PowerShell in this folder and run the .ps1 setup scripts manually.
+  pause
+  exit /b 1
+)
+
 if not exist "paper.jar" (
   echo Downloading Paper 1.21.11...
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0download-server.ps1"
+  "%PSEXE%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0download-server.ps1"
   if errorlevel 1 (
     echo ERROR: Download failed. Check your internet connection and try again.
     pause
@@ -31,7 +39,7 @@ if not exist "paper.jar" (
 if not exist "plugins\AuthMe.jar" (
   if not exist "plugins" mkdir "plugins"
   echo Downloading AuthMe Reloaded...
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0download-authme.ps1"
+  "%PSEXE%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0download-authme.ps1"
   if errorlevel 1 (
     echo ERROR: AuthMe download failed. Check your internet connection and try again.
     pause
