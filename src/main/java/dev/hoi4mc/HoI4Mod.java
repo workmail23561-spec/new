@@ -23,7 +23,6 @@ import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -240,6 +239,7 @@ public final class HoI4Mod {
     }
 
     private int join(CommandSourceStack source, String countryId) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         ServerPlayer player = player(source);
         if (player == null) return failure(source, "Only a player can claim a country.");
         GameEngine.ActionResult result = engine.claimCountry(countryId, player.getUUID().toString());
@@ -247,14 +247,17 @@ public final class HoI4Mod {
     }
 
     private int build(CommandSourceStack source, String province) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         return respond(source, engine.buildIndustry(countryFor(source), province));
     }
 
     private int fortify(CommandSourceStack source, String province) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         return respond(source, engine.fortify(countryFor(source), province));
     }
 
     private int recruit(CommandSourceStack source, String province) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         return respond(source, engine.recruit(countryFor(source), province));
     }
 
@@ -267,14 +270,17 @@ public final class HoI4Mod {
     }
 
     private int research(CommandSourceStack source, String tech) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         return respond(source, engine.research(countryFor(source), tech));
     }
 
     private int move(CommandSourceStack source, String army, String province) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         return respond(source, engine.orderMove(countryFor(source), army, province));
     }
 
     private int diplomacy(CommandSourceStack source, String country, String action) {
+        if (engine == null) return failure(source, "The campaign is not loaded yet.");
         return respond(source, engine.diplomacy(countryFor(source), country, action));
     }
 

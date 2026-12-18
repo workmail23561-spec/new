@@ -278,9 +278,7 @@ public final class GameEngine {
 
         double defense = to.fortification * 10.0 + terrainDefense(to.terrain);
         defense *= 0.9 + state.randomDouble() * 0.2;
-        int defenderStrength = 0;
         for (Army defender : defenders) {
-            defenderStrength += defender.strength;
             defense += defender.strength * (0.65 + defender.supply / 200.0) * 0.8;
         }
 

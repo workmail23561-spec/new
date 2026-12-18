@@ -27,6 +27,16 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew clean build --no-daemon --console=plain 2>&1 | tee build.log
+      - name: Smoke-test dedicated server
+        if: success()
+        shell: bash
+        run: |
+          mkdir -p run
+          printf 'eula=true\n' > run/eula.txt
+          timeout 180s ./gradlew runServer --no-daemon --console=plain 2>&1 | tee server.log
+          codes=("${PIPESTATUS[@]}")
+          if [ "${codes[0]}" -ne 0 ] && [ "${codes[0]}" -ne 124 ]; then exit "${codes[0]}"; fi
+          grep -q 'Frontline campaign loaded' run/logs/latest.log
       - name: Publish compiler diagnostics
         if: failure()
         uses: actions/github-script@v7
@@ -38,6 +48,9 @@ jobs:
             const resultFile = 'build/test-results/test/TEST-dev.hoi4mc.GameEngineTest.xml';
             if (fs.existsSync(resultFile)) {
               tail += '\n\nTEST RESULT:\n' + fs.readFileSync(resultFile, 'utf8').slice(-7000);
+            }
+            for (const file of ['server.log', 'run/logs/latest.log']) {
+              if (fs.existsSync(file)) tail += '\n\n' + file + ':\n' + fs.readFileSync(file, 'utf8').slice(-5000);
             }
             await github.rest.checks.create({
               owner: context.repo.owner,
