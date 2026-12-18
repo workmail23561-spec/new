@@ -31,6 +31,30 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew -p paper-plugin clean build --no-daemon --console=plain 2>&1 | tee paper-plugin-build.log
+      - name: Smoke-test Paper 1.21.11 server
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf paper-plugin/run
+          mkdir -p paper-plugin/run/plugins
+          cp paper-plugin/build/libs/totalfront-paper-0.1.0.jar paper-plugin/run/plugins/
+          printf 'eula=true\n' > paper-plugin/run/eula.txt
+          metadata="$(curl -fsSL 'https://fill.papermc.io/v3/projects/paper/versions/1.21.11/builds/latest' -H 'accept: application/json')"
+          paper_url="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["downloads"]["server:default"]["url"])' <<<"$metadata")"
+          paper_sha="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["downloads"]["server:default"]["checksums"]["sha256"])' <<<"$metadata")"
+          curl -fsSL "$paper_url" -o paper-plugin/run/paper.jar
+          printf '%s  %s\n' "$paper_sha" paper-plugin/run/paper.jar | sha256sum -c -
+          cd paper-plugin/run
+          set +e
+          timeout 240s java -Xmx2G -jar paper.jar --nogui > server.log 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
+            tail -200 server.log
+            exit "$code"
+          fi
+          grep -q 'Total Front campaign loaded' server.log
       - name: Upload Paper plugin JAR
         if: success()
         uses: actions/upload-artifact@v4
