@@ -15,6 +15,9 @@ class GameEngineTest {
         assertEquals(16, state.getProvinces().size());
         assertEquals(4, state.getCountries().size());
         assertEquals(4, state.getArmies().size());
+        for (GameState.Country country : state.getCountries()) {
+            assertNotNull(state.province(country.capital), "Missing capital for " + country.id);
+        }
         assertEquals(4, state.neighbors(state.province("p05")).size());
         assertEquals(2, state.neighbors(state.province("p00")).size());
     }

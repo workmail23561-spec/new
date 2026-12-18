@@ -40,7 +40,7 @@ public final class GameState {
         String[] countryIds = {"north", "east", "south", "west"};
         String[] countryNames = {"North Union", "East League", "South Republic", "West Federation"};
         String[] colors = {"#5B8FF9", "#F6BD16", "#5AD8A6", "#E8684A"};
-        String[] capitals = {"p00", "p03", "p30", "p33"};
+        String[] capitals = {"p00", "p03", "p12", "p15"};
         for (int i = 0; i < countryIds.length; i++) {
             Country country = new Country(countryIds[i], countryNames[i], colors[i], capitals[i]);
             state.countries.add(country);
