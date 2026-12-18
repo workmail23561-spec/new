@@ -34,7 +34,11 @@ jobs:
           script: |
             const fs = require('fs');
             const log = fs.existsSync('build.log') ? fs.readFileSync('build.log', 'utf8') : 'No build log was produced.';
-            const tail = log.split('\n').slice(-100).join('\n').slice(-7000);
+            let tail = log.split('\n').slice(-100).join('\n').slice(-7000);
+            const resultFile = 'build/test-results/test/TEST-dev.hoi4mc.GameEngineTest.xml';
+            if (fs.existsSync(resultFile)) {
+              tail += '\n\nTEST RESULT:\n' + fs.readFileSync(resultFile, 'utf8').slice(-7000);
+            }
             await github.rest.checks.create({
               owner: context.repo.owner,
               repo: context.repo.repo,

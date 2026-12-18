@@ -106,7 +106,7 @@ class GameEngineTest {
         assertEquals(4, loaded.getArmies().size());
         assertEquals("player-1", loaded.countryForController("player-1").id);
         assertEquals(2, loaded.province("p00").industry);
-        assertEquals(state.getLog(), loaded.getLog());
+        assertEquals(state.getLog(), loaded.getLog(), "expected=" + state.getLog() + " actual=" + loaded.getLog());
     }
 
     private Path writeTemporarySave(GameState state) throws Exception {
