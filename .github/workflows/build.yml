@@ -4,6 +4,15 @@ on:
   push:
     branches:
       - 'arena/c5f2ce63-new'
+    paths:
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle/wrapper/**'
+      - 'src/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
