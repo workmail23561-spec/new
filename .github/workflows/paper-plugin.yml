@@ -62,3 +62,15 @@ jobs:
           name: totalfront-paper-1.21.11
           path: paper-plugin/build/libs/*.jar
           if-no-files-found: error
+      - name: Save JAR in the current branch
+        if: success()
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp paper-plugin/build/libs/totalfront-paper-*.jar dist/
+          git config user.name 'Arena Builder'
+          git config user.email 'arena-builder@users.noreply.github.com'
+          git add dist/totalfront-paper-*.jar
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Build TotalFront Paper JAR [skip ci]'
+          git push origin HEAD:arena/c5f2ce63-new
