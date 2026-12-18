@@ -99,7 +99,7 @@ public final class HoI4Mod {
                 save();
             }
         }
-        sendStatus(player.createCommandSourceStack());
+        status(player.createCommandSourceStack());
     }
 
     @SubscribeEvent

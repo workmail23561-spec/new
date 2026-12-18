@@ -1,5 +1,9 @@
 package dev.hoi4mc;
 
+import dev.hoi4mc.GameState.Army;
+import dev.hoi4mc.GameState.Country;
+import dev.hoi4mc.GameState.Province;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
