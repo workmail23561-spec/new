@@ -33,8 +33,10 @@ jobs:
         run: |
           mkdir -p run
           printf 'eula=true\n' > run/eula.txt
-          timeout 180s ./gradlew runServer --no-daemon --console=plain 2>&1 | tee server.log
+          set +e
+          timeout 60s ./gradlew runServer --no-daemon --console=plain 2>&1 | tee server.log
           codes=("${PIPESTATUS[@]}")
+          set -e
           if [ "${codes[0]}" -ne 0 ] && [ "${codes[0]}" -ne 124 ]; then exit "${codes[0]}"; fi
           grep -q 'Frontline campaign loaded' run/logs/latest.log
       - name: Publish compiler diagnostics
