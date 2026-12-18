@@ -6,12 +6,15 @@
 
 - Four factions and sixteen abstract provinces on a 4×4 strategic map;
 - faction claiming, daily production, industry, fortifications and recruitment;
+- three unit types: `infantry`, `tank` and `plane`, with different costs and strength;
 - technologies, diplomacy, adjacent army movement, battles and basic AI;
 - a persistent campaign saved as `plugins/TotalFront/totalfront_state.bin`;
-- player coins, a shop and five custom item definitions;
-- a usable **Field Ration** item that restores six food points when right-clicked.
+- player coins and a shop with twelve weapon, armor and supply items;
+- a usable **Field Ration** item that restores six food points when right-clicked;
+- `/tf vehicle tank` and `/tf vehicle plane` spawn simple block-display models in the world;
+- `/tf vehicle clear` removes nearby TotalFront vehicle parts (admin only).
 
-The map and armies are strategic abstractions, not physical 3D units. This is a compact gameplay prototype, not a complete Total War clone.
+The strategic map and armies are abstractions. Vehicle display models use standard Minecraft block models, so they do not require a client resource pack; they are decorative proxies, not unique custom 3D assets. This is a compact gameplay prototype, not a complete Total War clone.
 
 ## Install
 
@@ -35,9 +38,11 @@ The map and armies are strategic abstractions, not physical 3D units. This is a 
 /tf join <country>                 claim north, east, south or west
 /tf build <province>               build industry for 60 industry
 /tf fortify <province>             build fortification for 30 industry
-/tf recruit <province>             recruit an army
+/tf recruit <province> [unit]      recruit infantry, tank or plane
+/tf units                          list unit types and costs
 /tf research [technology]          list or buy technologies
 /tf move <army> <province>         order an adjacent move/attack
+/tf vehicle <tank|plane|clear>     spawn or remove decorative models
 /tf diplomacy <country> <action>   improve, declare or peace
 /tf shop                           list items and prices
 /tf buy <item>                     buy an item with player coins
@@ -46,7 +51,7 @@ The map and armies are strategic abstractions, not physical 3D units. This is a 
 /tf reset                          start a new campaign (admin)
 ```
 
-New players receive 100 coins on their first join. Coins and custom item identities are stored in the player's persistent data. The shop currently sells an iron sword, iron axe, field armor, hunting bow and field ration.
+New players receive 100 coins on their first join. Coins and custom item identities are stored in the player's persistent data. The shop sells iron and diamond weapons, bows, a crossbow, a shield, armor, helmets and field rations. Items use vanilla Minecraft models with custom names and lore.
 
 ## Build notes
 

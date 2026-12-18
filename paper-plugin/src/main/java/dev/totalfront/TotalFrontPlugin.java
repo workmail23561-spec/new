@@ -21,6 +21,7 @@ import java.util.Locale;
 public final class TotalFrontPlugin extends JavaPlugin implements CommandExecutor {
     private GameEngine engine;
     private ItemShop itemShop;
+    private VehicleFactory vehicleFactory;
     private Path dataDirectory;
     private BukkitTask dayTask;
 
@@ -39,6 +40,7 @@ public final class TotalFrontPlugin extends JavaPlugin implements CommandExecuto
         }
 
         itemShop = new ItemShop(this);
+        vehicleFactory = new VehicleFactory(this);
         getServer().getPluginManager().registerEvents(itemShop, this);
         PluginCommand command = getCommand("totalfront");
         if (command == null) throw new IllegalStateException("totalfront command is missing from plugin.yml");
@@ -79,8 +81,10 @@ public final class TotalFrontPlugin extends JavaPlugin implements CommandExecuto
             case "build" -> build(sender, args);
             case "fortify" -> fortify(sender, args);
             case "recruit" -> recruit(sender, args);
+            case "units" -> units(sender);
             case "research" -> research(sender, args);
             case "move" -> move(sender, args);
+            case "vehicle" -> vehicle(sender, args);
             case "diplomacy" -> diplomacy(sender, args);
             case "next" -> nextDay(sender);
             case "reset" -> resetCampaign(sender);
@@ -162,9 +166,11 @@ public final class TotalFrontPlugin extends JavaPlugin implements CommandExecuto
                 "§f/tf join <country> §7— claim an unassigned faction",
                 "§f/tf build <province> §7— industry plant, 60 industry",
                 "§f/tf fortify <province> §7— fortification, 30 industry",
-                "§f/tf recruit <province> §7— recruit an army",
+                "§f/tf recruit <province> [infantry|tank|plane] §7— recruit a unit",
+                "§f/tf units §7— list unit types and costs",
                 "§f/tf research [technology] §7— logistics, armor, industry, diplomacy",
                 "§f/tf move <army> <province> §7— move or attack on the next day",
+                "§f/tf vehicle <tank|plane|clear> §7— decorative world models",
                 "§f/tf diplomacy <country> <improve|declare|peace>",
                 "§f/tf shop §7| buy <item> | coins §7— economy and items",
                 "§f/tf next §7| reset §7— admin campaign controls"
@@ -214,11 +220,45 @@ public final class TotalFrontPlugin extends JavaPlugin implements CommandExecuto
 
     private void recruit(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("§cUsage: /tf recruit <province>");
+            sender.sendMessage("§cUsage: /tf recruit <province> [infantry|tank|plane]");
             return;
         }
         GameState.Country country = requiredCountry(sender);
-        if (country != null) respond(engine.recruit(country, args[1]), sender);
+        if (country != null) {
+            String kind = args.length >= 3 ? args[2] : "infantry";
+            respond(engine.recruit(country, args[1], kind), sender);
+        }
+    }
+
+    private void units(CommandSender sender) {
+        for (GameEngine.Unit unit : GameEngine.units().values()) {
+            sender.sendMessage("§f" + unit.id() + " §7— " + unit.name() + " §7(| " + unit.industryCost()
+                    + " industry, " + unit.manpowerCost() + " manpower, " + unit.suppliesCost()
+                    + " supplies, " + unit.fuelCost() + " fuel | strength " + unit.strength() + ")");
+        }
+    }
+
+    private void vehicle(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage("§cOnly a player can place a vehicle model.");
+            return;
+        }
+        if (args.length < 2) {
+            sender.sendMessage("§cUsage: /tf vehicle <tank|plane|clear>");
+            return;
+        }
+        if ("clear".equalsIgnoreCase(args[1])) {
+            if (!isAdmin(sender)) return;
+            int removed = vehicleFactory.removeNearby(player);
+            sender.sendMessage("§aRemoved " + removed + " TotalFront vehicle parts nearby.");
+            return;
+        }
+        int parts = vehicleFactory.spawn(player, args[1]);
+        if (parts == 0) {
+            sender.sendMessage("§cUnknown vehicle. Use tank or plane.");
+        } else {
+            sender.sendMessage("§aSpawned a " + args[1].toLowerCase(Locale.ROOT) + " model with " + parts + " parts.");
+        }
     }
 
     private void research(CommandSender sender, String[] args) {

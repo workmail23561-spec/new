@@ -15,10 +15,9 @@ class ShopCatalogTest {
         for (ShopCatalog.Item item : ShopCatalog.items()) {
             assertTrue(ids.add(item.id()), "Duplicate item id: " + item.id());
             assertTrue(item.price() > 0, "Price must be positive");
-            assertTrue(item.material().startsWith("IRON_") || item.material().equals("LEATHER_CHESTPLATE")
-                    || item.material().equals("BOW") || item.material().equals("BREAD"));
+            assertTrue(item.material().length() > 0, "Material must be present");
         }
-        assertEquals(5, ids.size());
+        assertEquals(12, ids.size());
     }
 
     @Test

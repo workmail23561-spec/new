@@ -15,11 +15,15 @@ public final class GameEngine {
     private static final int MAX_RESOURCE = 9999;
 
     private static final Map<String, Tech> TECHS = new LinkedHashMap<>();
+    private static final Map<String, Unit> UNITS = new LinkedHashMap<>();
     static {
         TECHS.put("logistics", new Tech("logistics", "Logistics", 100, "Armies keep supply longer and move more effectively."));
         TECHS.put("armor", new Tech("armor", "Armor Doctrine", 150, "Unlocks stronger armor doctrine and +20% attack."));
         TECHS.put("industry", new Tech("industry", "Industrial Planning", 120, "Adds one industry point to every owned province each day."));
         TECHS.put("diplomacy", new Tech("diplomacy", "Diplomatic Corps", 80, "Improves relations and makes diplomacy cheaper."));
+        UNITS.put("infantry", new Unit("infantry", "Infantry", 60, 10, 10, 0, 40));
+        UNITS.put("tank", new Unit("tank", "Tank", 100, 20, 20, 10, 70));
+        UNITS.put("plane", new Unit("plane", "Plane", 120, 15, 25, 15, 55));
     }
 
     private final GameState state;
@@ -34,6 +38,10 @@ public final class GameEngine {
 
     public static Map<String, Tech> techs() {
         return TECHS;
+    }
+
+    public static Map<String, Unit> units() {
+        return UNITS;
     }
 
     public ActionResult claimCountry(String countryId, String controller) {
@@ -51,7 +59,7 @@ public final class GameEngine {
     }
 
     public ActionResult buildIndustry(Country country, String provinceId) {
-        if (country == null) return ActionResult.failure("Join a country first with /hoi4 join.");
+        if (country == null) return ActionResult.failure("Join a country first with /tf join.");
         Province province = state.province(provinceId);
         if (province == null) return ActionResult.failure("Unknown province: " + provinceId);
         if (!country.id.equals(province.owner)) return ActionResult.failure("You can build only in your own provinces.");
@@ -64,7 +72,7 @@ public final class GameEngine {
     }
 
     public ActionResult fortify(Country country, String provinceId) {
-        if (country == null) return ActionResult.failure("Join a country first with /hoi4 join.");
+        if (country == null) return ActionResult.failure("Join a country first with /tf join.");
         Province province = state.province(provinceId);
         if (province == null) return ActionResult.failure("Unknown province: " + provinceId);
         if (!country.id.equals(province.owner)) return ActionResult.failure("You can fortify only your own provinces.");
@@ -77,26 +85,42 @@ public final class GameEngine {
     }
 
     public ActionResult recruit(Country country, String provinceId) {
-        if (country == null) return ActionResult.failure("Join a country first with /hoi4 join.");
+        return recruit(country, provinceId, "infantry");
+    }
+
+    public ActionResult recruit(Country country, String provinceId, String kind) {
+        if (country == null) return ActionResult.failure("Join a country first with /tf join.");
+        Unit unit = UNITS.get(kind == null ? "" : kind.toLowerCase(java.util.Locale.ROOT));
+        if (unit == null) return ActionResult.failure("Unknown unit. Use infantry, tank or plane.");
         Province province = state.province(provinceId);
         if (province == null) return ActionResult.failure("Unknown province: " + provinceId);
         if (!country.id.equals(province.owner)) return ActionResult.failure("Recruiting must happen in your own province.");
-        if (country.industryPoints < 60) return ActionResult.failure("Recruiting costs 60 industry points.");
-        if (country.manpower < 10) return ActionResult.failure("Recruiting costs 10 manpower.");
-        if (country.supplies < 10) return ActionResult.failure("Recruiting costs 10 supplies.");
-        country.industryPoints -= 60;
-        country.manpower -= 10;
-        country.supplies -= 10;
+        if (country.industryPoints < unit.industryCost) {
+            return ActionResult.failure("Recruiting " + unit.name + " costs " + unit.industryCost + " industry points.");
+        }
+        if (country.manpower < unit.manpowerCost) {
+            return ActionResult.failure("Recruiting " + unit.name + " costs " + unit.manpowerCost + " manpower.");
+        }
+        if (country.supplies < unit.suppliesCost) {
+            return ActionResult.failure("Recruiting " + unit.name + " costs " + unit.suppliesCost + " supplies.");
+        }
+        if (country.fuel < unit.fuelCost) {
+            return ActionResult.failure("Recruiting " + unit.name + " costs " + unit.fuelCost + " fuel.");
+        }
+        country.industryPoints -= unit.industryCost;
+        country.manpower -= unit.manpowerCost;
+        country.supplies -= unit.suppliesCost;
+        country.fuel -= unit.fuelCost;
         Army army = new Army("army_" + state.nextArmyId++, country.id,
-                country.name + " " + (state.randomInt(90) + 10) + "th Army", province.id,
-                null, 40, 0, 100, "infantry");
+                country.name + " " + unit.name + " " + (state.randomInt(90) + 10), province.id,
+                null, unit.strength, 0, 100, unit.id);
         state.armies.add(army);
         state.log(country.name + " recruited " + army.name + " in " + province.name + ".");
-        return ActionResult.success("Recruited " + army.id + " in " + province.name + ".");
+        return ActionResult.success("Recruited " + unit.name + " (" + army.id + ") in " + province.name + ".");
     }
 
     public ActionResult research(Country country, String techId) {
-        if (country == null) return ActionResult.failure("Join a country first with /hoi4 join.");
+        if (country == null) return ActionResult.failure("Join a country first with /tf join.");
         Tech tech = TECHS.get(techId);
         if (tech == null) return ActionResult.failure("Unknown technology: " + techId);
         if (country.hasTech(techId)) return ActionResult.failure("You already researched " + tech.name + ".");
@@ -110,7 +134,7 @@ public final class GameEngine {
     }
 
     public ActionResult orderMove(Country country, String armyId, String targetProvinceId) {
-        if (country == null) return ActionResult.failure("Join a country first with /hoi4 join.");
+        if (country == null) return ActionResult.failure("Join a country first with /tf join.");
         Army army = state.army(armyId);
         if (army == null || !country.id.equals(army.owner)) return ActionResult.failure("Unknown or foreign army: " + armyId);
         Province from = state.province(army.province);
@@ -130,7 +154,7 @@ public final class GameEngine {
     }
 
     public ActionResult diplomacy(Country country, String otherId, String action) {
-        if (country == null) return ActionResult.failure("Join a country first with /hoi4 join.");
+        if (country == null) return ActionResult.failure("Join a country first with /tf join.");
         Country other = state.country(otherId);
         if (other == null || other == country) return ActionResult.failure("Choose another country.");
         int discount = country.hasTech("diplomacy") ? 5 : 0;
@@ -449,6 +473,10 @@ public final class GameEngine {
     }
 
     public record Tech(String id, String name, int cost, String description) {
+    }
+
+    public record Unit(String id, String name, int industryCost, int manpowerCost,
+                       int suppliesCost, int fuelCost, int strength) {
     }
 
     public record ActionResult(boolean success, String message) {

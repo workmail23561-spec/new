@@ -89,6 +89,25 @@ class GameEngineTest {
     }
 
     @Test
+    void unitRecruitmentSupportsTanksAndPlanes() {
+        GameState state = GameState.createNew(42);
+        GameEngine engine = new GameEngine(state);
+        GameState.Country north = state.country("north");
+        north.industryPoints = 500;
+        north.manpower = 200;
+        north.supplies = 200;
+        north.fuel = 200;
+
+        assertTrue(engine.recruit(north, "p00", "tank").success());
+        assertTrue(engine.recruit(north, "p00", "plane").success());
+        assertEquals("tank", state.getArmies().get(4).getKind());
+        assertEquals("plane", state.getArmies().get(5).getKind());
+        assertEquals(70, state.getArmies().get(4).getStrength());
+        assertEquals(55, state.getArmies().get(5).getStrength());
+        assertFalse(engine.recruit(north, "p00", "spaceship").success());
+    }
+
+    @Test
     void codecAndStorageRoundTrip() throws Exception {
         GameState state = GameState.createNew(42);
         GameEngine engine = new GameEngine(state);
