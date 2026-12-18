@@ -104,7 +104,8 @@ class GameEngineTest {
         assertEquals(state.getSeed(), loaded.getSeed());
         assertEquals(16, loaded.getProvinces().size());
         assertEquals(4, loaded.getArmies().size());
-        assertEquals("player-1", loaded.countryForController("player-1").id);
+        assertEquals("north", loaded.countryForController("player-1").id);
+        assertEquals("player-1", loaded.countryForController("player-1").controller);
         assertEquals(2, loaded.province("p00").industry);
         assertEquals(state.getLog(), loaded.getLog(), "expected=" + state.getLog() + " actual=" + loaded.getLog());
     }
