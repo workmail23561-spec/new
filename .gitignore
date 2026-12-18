@@ -1,5 +1,6 @@
 .gradle/
 build/
+paper-plugin/build/
 run/
 run-data/
 .tools/

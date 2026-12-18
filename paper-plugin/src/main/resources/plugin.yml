@@ -1,0 +1,15 @@
+name: TotalFront
+version: ${pluginVersion}
+main: dev.totalfront.TotalFrontPlugin
+api-version: '1.21.11'
+description: A Total War-inspired strategy prototype with economy and items for Paper.
+author: Arena prototype
+commands:
+  totalfront:
+    description: Total Front strategy, economy and item commands.
+    usage: /totalfront <subcommand>
+    aliases: [tf, frontline]
+permissions:
+  totalfront.admin:
+    description: Allows advancing and resetting the campaign.
+    default: op
