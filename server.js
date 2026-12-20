@@ -22,8 +22,11 @@ const HOST = process.env.HOST || '0.0.0.0';
 const FORCE_DEMO = process.env.DEMO === '1';
 
 const TICKER_TTL = 8000;
-const KLINE_TTL_LATEST = 4000;
-const KLINE_TTL_HISTORY = 20000;
+const KLINE_TTL_LATEST = 6000;      // свежие свечи обычных ТФ
+const KLINE_TTL_FAST = 2500;        // секундные ТФ — почти без кэша
+const KLINE_TTL_HISTORY = 600000;   // история (before) не меняется — кэшируем надолго
+const BASE_TTL_LATEST = 8000;       // базовые страницы бирж (между ТФ общий базовый интервал)
+const BASE_TTL_HISTORY = 300000;
 const MIN_QUOTE_VOL = 100000; // не тащим микрокапы с бирж
 
 // ---------- Режим live/demo ----------
@@ -35,8 +38,7 @@ async function refreshMode() {
     const next = live ? 'live' : 'demo';
     if (next !== mode) {
       console.log(`[mode] переключение: ${mode} -> ${next}`);
-      tickerCache.clear();
-      klineCache.clear();
+      clearAllCaches();
       lastGoodTickers = null;
     }
     mode = next;
@@ -48,6 +50,18 @@ async function refreshMode() {
 // ---------- Кэши ----------
 const tickerCache = new TtlCache(TICKER_TTL);
 const klineCache = new TtlCache(KLINE_TTL_LATEST);
+const klineFastCache = new TtlCache(KLINE_TTL_FAST);
+const klineHistoryCache = new TtlCache(KLINE_TTL_HISTORY);
+const baseCacheLatest = new TtlCache(BASE_TTL_LATEST);
+const baseCacheHistory = new TtlCache(BASE_TTL_HISTORY);
+function clearAllCaches() {
+  tickerCache.clear();
+  klineCache.clear();
+  klineFastCache.clear();
+  klineHistoryCache.clear();
+  baseCacheLatest.clear();
+  baseCacheHistory.clear();
+}
 let lastGoodTickers = null; // для живого режима: переживает падения отдельных бирж
 
 // ---------- Настройки (MetaStock и др.) ----------
@@ -99,13 +113,55 @@ async function pushMetaStream({ symbol, intervalSec, sources, markets, streams, 
 
 // ---------- Тикеры ----------
 function normalizeTickerRow(t) {
+  // baseVol не отдаём — клиент его не использует, экономим ~25% трафика
   return {
     price: t.price,
     change: Math.round((t.change || 0) * 100) / 100,
     quoteVol: Math.round(t.quoteVol || 0),
-    baseVol: Math.round(t.baseVol || 0),
     trades: t.trades != null && Number.isFinite(t.trades) ? Math.round(t.trades) : null
   };
+}
+
+// ---------- Оценка числа сделок ----------
+// Не все биржи отдают tradeCount в тикерах. Считаем сумму по тем, кто отдаёт,
+// а недостающую долю оцениваем по среднему объёму на сделку (помечаем ≈).
+function heuristicTicket(price) {
+  if (!Number.isFinite(price) || price <= 0) return 500;
+  return Math.min(15000, Math.max(120, price * 0.08));
+}
+function estimateTrades(payload) {
+  for (const row of payload.rows) {
+    let knownTr = 0, knownVol = 0, unknownVol = 0, totalVol = 0, hasKnown = false;
+    let pW = 0, wSum = 0;
+    for (const mk of Object.values(row.src)) {
+      for (const t of Object.values(mk)) {
+        const v = t.quoteVol || 0;
+        totalVol += v;
+        if (Number.isFinite(t.price) && t.price > 0) {
+          pW += t.price * Math.max(v, 1);
+          wSum += Math.max(v, 1);
+        }
+        if (t.trades != null) { knownTr += t.trades; knownVol += v; hasKnown = true; }
+        else unknownVol += v;
+      }
+    }
+    if (totalVol <= 0) continue;
+    const price = wSum > 0 ? pW / wSum : 0;
+    let trades, approx;
+    if (hasKnown && knownVol > 0) {
+      trades = knownTr;
+      if (unknownVol > 0) {
+        trades += unknownVol * (knownTr / knownVol);
+        approx = true;
+      } else approx = false;
+    } else {
+      trades = totalVol / heuristicTicket(price);
+      approx = true;
+    }
+    row.trades = Math.round(trades);
+    row.tradesApprox = approx;
+  }
+  return payload;
 }
 
 async function buildLiveTickers() {
@@ -150,10 +206,10 @@ async function getTickers() {
     const now = Date.now();
     const maps = demo.tickers(now); // symbol -> src -> market -> t
     const payload = { mode, ts: now, rows: demoRowsToPayload(maps), errors: [] };
-    return mergeMetaTickers(payload);
+    return estimateTrades(await mergeMetaTickers(payload));
   }
   const cached = tickerCache.get('live');
-  if (cached) return mergeMetaTickers(cached);
+  if (cached) return estimateTrades(await mergeMetaTickers(cached));
 
   const built = await tickerCache.getOrCompute('live', async () => {
     const { data, errors } = await buildLiveTickers();
@@ -161,7 +217,7 @@ async function getTickers() {
     const payload = liveRowsToPayload(data, errors);
     return payload;
   });
-  return mergeMetaTickers(built);
+  return estimateTrades(await mergeMetaTickers(built));
 }
 
 function liveRowsToPayload(data, errors) {
@@ -216,8 +272,8 @@ function sortRows(rows) {
 }
 
 // ---------- Свечи ----------
-async function fetchBaseCandles(adapter, symbol, market, baseSec, need, before) {
-  const maxPages = 4;
+async function fetchBaseCandlesRaw(adapter, symbol, market, baseSec, need, before) {
+  const maxPages = 3;
   const perPage = Math.min(need, 1000);
   let out = [];
   let b = before || null;
@@ -252,6 +308,16 @@ async function fetchBaseCandles(adapter, symbol, market, baseSec, need, before) 
   return out;
 }
 
+/** Кэш базовых страниц: переключение ТФ с общим базовым интервалом и повторные
+ *  запросы идут из памяти вместо обращения к биржам */
+async function fetchBaseCandles(adapter, symbol, market, baseSec, need, before) {
+  const key = `${adapter.id}|${market}|${symbol}|${baseSec}|${need}|${before ?? 'latest'}`;
+  const cache = before != null ? baseCacheHistory : baseCacheLatest;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  return cache.getOrCompute(key, () => fetchBaseCandlesRaw(adapter, symbol, market, baseSec, need, before));
+}
+
 async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, before }) {
   const streams = [];
   const used = {};
@@ -268,7 +334,7 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
     }
   }
   const results = await Promise.allSettled(jobs.map(async ({ src, market, ad, baseSec }) => {
-    const need = Math.min(Math.ceil(limit * intervalSec / baseSec) + 4, 4000);
+    const need = Math.min(Math.ceil(limit * intervalSec / baseSec) + 4, 3000);
     const base = await fetchBaseCandles(ad, symbol, market, baseSec, need, before);
     if (!base.length) throw new Error('empty klines');
     const rolled = rollupCandles(base, intervalSec);
@@ -297,10 +363,11 @@ async function getKlines(params) {
   if (!symbol) throw badRequest('не указан символ');
 
   const cacheKey = `${symbol}|${interval}|${sources.join(',')}|${markets.join(',')}|${limit}|${before}`;
-  const ttlKind = before ? 'history' : 'latest';
+  // история кэшируется надолго, секундные ТФ — коротко, остальное — умеренно
+  const kCache = before ? klineHistoryCache : (sec < 60 ? klineFastCache : klineCache);
 
   if (mode === 'demo') {
-    const hit = klineCache.get('demo:' + cacheKey);
+    const hit = kCache.get('demo:' + cacheKey);
     if (hit) return hit;
     const now = Date.now();
     // в режиме before генерируем окно, заканчивающееся строго до запрошенной свечи
@@ -426,8 +493,7 @@ const server = http.createServer(async (req, res) => {
       try { parsed = JSON.parse(raw || '{}'); } catch {}
       setMetaDir(parsed.metastockDir || null);
       await saveSettings({ metastockDir: getMetaDir() });
-      tickerCache.clear();
-      klineCache.clear();
+      clearAllCaches();
       return sendJson(res, {
         ok: true,
         metastockDir: getMetaDir(),

@@ -85,6 +85,56 @@ async function fetchKlines(symbol, intervalId, limit, before) {
   return api('/api/klines?' + p);
 }
 
+// ============ Мгновенный график: клиентский кэш + префетч ============
+const chartCache = new Map();        // key -> {ts, bars, errors}
+const inflightKeys = new Set();
+const CHART_CACHE_TTL = 20000;
+const CHART_CACHE_MAX = 40;
+
+function chartCacheKey(sym, ivId) {
+  return `${sym}|${ivId}|${enabledExList().join(',')}|${enabledMkList().join(',')}`;
+}
+function cachePut(key, entry) {
+  chartCache.delete(key);
+  chartCache.set(key, entry);
+  while (chartCache.size > CHART_CACHE_MAX) chartCache.delete(chartCache.keys().next().value);
+}
+function cacheFresh(key) {
+  const hit = chartCache.get(key);
+  return hit && Date.now() - hit.ts < CHART_CACHE_TTL ? hit : null;
+}
+/** Загрузка стартовых свечей: из кэша мгновенно + фоновая ревалидация */
+async function loadInitBars(sym, ivId) {
+  const key = chartCacheKey(sym, ivId);
+  const hit = cacheFresh(key);
+  if (hit) {
+    if (!inflightKeys.has(key)) {
+      inflightKeys.add(key);
+      fetchKlines(sym, ivId, 600).then(r => {
+        const bars = (r.candles || []).map(toBar);
+        if (bars.length) cachePut(key, { ts: Date.now(), bars, errors: r.errors || [] });
+      }).catch(() => {}).finally(() => inflightKeys.delete(key));
+    }
+    return hit;
+  }
+  const r = await fetchKlines(sym, ivId, 600);
+  const bars = (r.candles || []).map(toBar);
+  const entry = { ts: Date.now(), bars, errors: r.errors || [] };
+  if (bars.length) cachePut(key, entry);
+  return entry;
+}
+/** Прогрев кэша при наведении на строку — клик по монете открывает график мгновенно */
+function prefetchSymbol(sym) {
+  if (!sym || !chart) return;
+  const key = chartCacheKey(sym, state.interval);
+  if (cacheFresh(key) || inflightKeys.has(key)) return;
+  inflightKeys.add(key);
+  fetchKlines(sym, state.interval, 600).then(r => {
+    const bars = (r.candles || []).map(toBar);
+    if (bars.length) cachePut(key, { ts: Date.now(), bars, errors: r.errors || [] });
+  }).catch(() => {}).finally(() => inflightKeys.delete(key));
+}
+
 // ================= Агрегация =================
 function aggregate(row) {
   let vol = 0, trades = 0, tradesKnown = false;
@@ -117,7 +167,8 @@ function aggregate(row) {
     price: pW / w,
     change: cW / w,
     vol,
-    trades: tradesKnown ? trades : null,
+    trades: row.trades != null ? row.trades : (tradesKnown ? trades : null),
+    tradesApprox: !!row.tradesApprox,
     srcCount: n,
     srcDetail,
     markets: [...mkSet]
@@ -156,10 +207,12 @@ function applyFiltersSort() {
 // ================= Таблица =================
 function renderTable() {
   applyFiltersSort();
-  const list = state.filtered;
+  const all = state.filtered;
+  const MAX_ROWS = 500; // ограничиваем DOM — сортировка по объёму и так даёт топ
+  const list = all.length > MAX_ROWS ? all.slice(0, MAX_ROWS) : all;
   const maxVol = list.reduce((m, r) => Math.max(m, r.vol), 0) || 1;
 
-  if (!list.length) {
+  if (!all.length) {
     let msg;
     if (state.enabledEx.size === 0 || state.enabledMk.size === 0) {
       msg = 'Включите хотя бы одну биржу и один рынок в шапке';
@@ -169,7 +222,7 @@ function renderTable() {
       msg = 'Нет данных у включённых источников — включите биржи или настройте папку MetaStock (⚙ в шапке)';
     }
     el.tbody.innerHTML = `<tr><td colspan="7" class="empty">${msg}</td></tr>`;
-    updateStats(0, 0, 0);
+    updateStats(0, 0, 0, 0);
     return;
   }
 
@@ -193,19 +246,25 @@ function renderTable() {
       <td class="price-cell">${fmtPrice(r.price)}</td>
       <td class="chg-cell ${up ? 'chg-up' : 'chg-down'}">${fmtPct(r.change)}</td>
       <td class="vol-cell">${fmtVol(r.vol)}<div class="vol-bar" style="width:${Math.max(3, (r.vol / maxVol) * 100)}%"></div></td>
-      <td class="trades-cell ${r.trades == null ? 'trades-na' : ''}">${fmtTrades(r.trades)}</td>
+      <td class="trades-cell ${r.trades == null ? 'trades-na' : ''}" ${r.tradesApprox ? 'title="оценка: не все биржи отдают число сделок за сутки"' : ''}>${r.tradesApprox ? '≈' : ''}${fmtTrades(r.trades)}</td>
       <td class="col-src"><span class="src-cell">${pips}</span></td>
     </tr>`;
   });
-  el.tbody.innerHTML = rows.join('');
 
-  const totalVol = list.reduce((s, r) => s + r.vol, 0);
-  const totalTr = list.reduce((s, r) => s + (r.trades || 0), 0);
-  updateStats(list.length, totalVol, totalTr);
+  // сохраняем позицию скролла — таблица не «прыгает» при обновлении данных
+  const scroller = document.querySelector('.table-scroll');
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  el.tbody.innerHTML = rows.join('');
+  if (scroller) scroller.scrollTop = prevTop;
+
+  const totalVol = all.reduce((s, r) => s + r.vol, 0);
+  const totalTr = all.reduce((s, r) => s + (r.trades || 0), 0);
+  updateStats(all.length, totalVol, totalTr, list.length);
 }
 
-function updateStats(coins, vol, trades) {
-  el.statCoins.innerHTML = `Монет: <b>${coins}</b>`;
+function updateStats(coins, vol, trades, shown) {
+  el.statCoins.innerHTML = `Монет: <b>${coins}</b>` +
+    (shown != null && shown < coins ? ` <span style="opacity:.65">(показано ${shown})</span>` : '');
   el.statVol.innerHTML = `Объём: <b>${fmtVol(vol)}</b>`;
   el.statTrades.innerHTML = `Сделок: <b>${fmtTrades(trades)}</b>`;
 }
@@ -528,12 +587,12 @@ function makeLoader() {
       if (!state.selected) { callback([], false); return; }
       try {
         if (type === 'init') {
-          const r = await fetchKlines(state.selected, ivId, 600);
-          const bars = (r.candles || []).map(toBar);
-          if (r.errors && r.errors.length && bars.length === 0) {
+          const entry = await loadInitBars(state.selected, ivId);
+          const bars = entry.bars;
+          if (entry.errors && entry.errors.length && bars.length === 0) {
             setHint('Нет данных у включённых бирж для этого ТФ');
-          } else if (r.errors && r.errors.length) {
-            const srcs = [...new Set(r.errors.map(e => e.src))].join(', ');
+          } else if (entry.errors && entry.errors.length) {
+            const srcs = [...new Set(entry.errors.map(e => e.src))].join(', ');
             setHint(`ТФ ${ivId}: ${srcs} не поддержали — график из остальных источников`);
           }
           callback(bars, { forward: bars.length >= 300, backward: false });
@@ -723,6 +782,16 @@ el.tbody.addEventListener('click', e => {
   if (tr) selectSymbol(tr.dataset.sym);
 });
 
+// Префетч при наведении: к моменту клика свечи уже в кэше
+let prefTimer = null;
+el.tbody.addEventListener('mouseover', e => {
+  const tr = e.target.closest ? e.target.closest('tr[data-sym]') : null;
+  if (!tr || tr.dataset.sym === state.selected) return;
+  const sym = tr.dataset.sym;
+  clearTimeout(prefTimer);
+  prefTimer = setTimeout(() => prefetchSymbol(sym), 120);
+});
+
 // ================= MetaStock (папка CSV-экспорта) =================
 async function initMetaSettings() {
   const btn = document.getElementById('metaSettings');
@@ -807,6 +876,9 @@ async function boot() {
   setInterval(() => saveDrawings(), 5000);
   window.addEventListener('beforeunload', () => saveDrawings());
 }
+
+// Отладочный хук: const/let внутри IIFE недоступны снаружи (нужен интеграционному harness)
+window.__app = { state, chartCache, renderTable, selectSymbol, prefetchSymbol };
 
 boot();
 })();
