@@ -54,6 +54,12 @@
     </div>
   </section>
 
+  <nav class="tabbar" id="mainTabs">
+    <button class="tab-btn active" data-tab="screener">Скринер</button>
+    <button class="tab-btn" data-tab="levels">Уровни</button>
+    <span class="tab-hint">Уровни — чёткие поддержки и сопротивления топ-монет по объёму</span>
+  </nav>
+
   <main class="layout">
     <!-- ============ Таблица ============ -->
     <section class="table-card">
@@ -85,7 +91,12 @@
           <span id="chPrice" class="ch-price">—</span>
           <span id="chChange" class="ch-change">—</span>
         </div>
-        <div id="chSources" class="ch-sources" title="Участвующие источники">—</div>
+        <div class="chart-head-right">
+          <div id="chSources" class="ch-sources" title="Участвующие источники">—</div>
+          <select id="chSrc" class="ch-src" title="Биржа-источник графика: график строится и обновляется в реальном времени по выбранной бирже">
+            <option value="all">График: все биржи</option>
+          </select>
+        </div>
       </div>
 
       <div class="tf-row" id="tfRow" title="Таймфрейм графика"></div>
@@ -123,6 +134,46 @@
       </div>
     </section>
   </main>
+
+  <!-- ============ Вкладка «Уровни» ============ -->
+  <section class="levels-card" id="levelsPanel" hidden>
+    <div class="lv-toolbar">
+      <span class="lv-title">Ключевые уровни — топ-20 по объёму 24ч</span>
+      <label class="lv-lab">ТФ
+        <select id="lvTf" class="lv-select" title="Таймфрейм расчёта уровней (общий с графиком)"></select>
+      </label>
+      <label class="lv-lab">Авто
+        <select id="lvAuto" class="lv-select" title="Автоматическое обновление уровней">
+          <option value="0">выкл</option>
+          <option value="30">30 с</option>
+          <option value="60">60 с</option>
+          <option value="300">5 мин</option>
+        </select>
+      </label>
+      <button id="lvRefresh" class="btn-ghost">Обновить</button>
+      <span id="lvStatus" class="lv-status">—</span>
+    </div>
+    <div class="lv-scroll">
+      <table id="levelsTable">
+        <thead>
+          <tr>
+            <th class="col-rank">#</th>
+            <th>Монета</th>
+            <th>Цена</th>
+            <th>Δ24ч, %</th>
+            <th class="lv-r-h" title="Сопротивление 2 — дальше от цены, чем R1">R2</th>
+            <th class="lv-r-h" title="Ближайшее сопротивление">R1</th>
+            <th class="lv-s-h" title="Ближайшая поддержка">S1</th>
+            <th class="lv-s-h" title="Поддержка 2 — дальше от цены, чем S1">S2</th>
+            <th title="Сумма касаний по чётким уровням монеты">Касания</th>
+          </tr>
+        </thead>
+        <tbody id="lvBody">
+          <tr><td colspan="9" class="empty">Нажмите «Обновить», чтобы рассчитать уровни</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
 
   <footer class="foot">
     Данные: Binance · Bybit · OKX · Gate.io · KuCoin · MEXC · Bitget — спот и USDT-фьючерсы суммируются по включённым источникам.

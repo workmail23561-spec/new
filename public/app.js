@@ -21,6 +21,9 @@ const state = {
   filters: { search: '', minVol: 0, minTrades: 0, minChg: 0 },
   selected: null,
   interval: '5m',
+  chartSrc: 'all',        // биржа-источник графика: 'all' = сумма включённых
+  tab: 'screener',
+  lv: { ts: 0, items: null, interval: null, timer: null },
   lastTick: 0,
   ind: { VOL: true, Trades: true }
 };
@@ -36,8 +39,11 @@ const el = {
   fSearch: $('#fSearch'), fVol: $('#fVol'), fTrades: $('#fTrades'), fChg: $('#fChg'), fReset: $('#fReset'),
   statCoins: $('#statCoins'), statVol: $('#statVol'), statTrades: $('#statTrades'),
   chSymbol: $('#chSymbol'), chPrice: $('#chPrice'), chChange: $('#chChange'), chSources: $('#chSources'),
+  chSrc: $('#chSrc'),
   drawTools: $('#drawTools'), toolsHint: $('#toolsHint'),
-  hud: $('#chartHud')
+  hud: $('#chartHud'),
+  layout: $('.layout'), mainTabs: $('#mainTabs'), levelsPanel: $('#levelsPanel'),
+  lvBody: $('#lvBody'), lvStatus: $('#lvStatus'), lvTf: $('#lvTf'), lvAuto: $('#lvAuto'), lvRefresh: $('#lvRefresh')
 };
 
 // ================= Форматирование =================
@@ -73,16 +79,32 @@ async function api(path) {
 const enabledExList = () => state.exchanges.filter(e => state.enabledEx.has(e.id)).map(e => e.id);
 const enabledMkList = () => state.markets.filter(m => state.enabledMk.has(m.id)).map(m => m.id);
 
+/** Источники графика: выбранная биржа либо сумма включённых */
+function chartSrcList() {
+  if (state.chartSrc && state.chartSrc !== 'all') return [state.chartSrc];
+  return enabledExList();
+}
+
 async function fetchKlines(symbol, intervalId, limit, before) {
   const p = new URLSearchParams({
     symbol, interval: intervalId,
-    sources: enabledExList().join(','),
+    sources: chartSrcList().join(','),
     markets: enabledMkList().join(','),
     limit: String(limit)
   });
   if (before) p.set('before', String(before));
   if (!p.get('sources') || !p.get('markets')) return { candles: [], sources: {}, errors: [] };
   return api('/api/klines?' + p);
+}
+
+/** Живая цена символа (для мгновенного обновления последней свечи) */
+async function fetchTick(symbol) {
+  const p = new URLSearchParams({
+    symbol,
+    sources: chartSrcList().join(','),
+    markets: enabledMkList().join(',')
+  });
+  return api('/api/tick?' + p);
 }
 
 // ============ Мгновенный график: клиентский кэш + префетч ============
@@ -92,7 +114,7 @@ const CHART_CACHE_TTL = 20000;
 const CHART_CACHE_MAX = 40;
 
 function chartCacheKey(sym, ivId) {
-  return `${sym}|${ivId}|${enabledExList().join(',')}|${enabledMkList().join(',')}`;
+  return `${sym}|${ivId}|${chartSrcList().join(',')}|${enabledMkList().join(',')}`;
 }
 function cachePut(key, entry) {
   chartCache.delete(key);
@@ -228,6 +250,13 @@ function renderTable() {
 
   const rows = list.map((r, i) => {
     const up = r.change >= 0;
+    // «живая» цена: подсветка изменения относительно прошлого кадра
+    const prevP = prevPrices.get(r.symbol);
+    let flash = '';
+    if (prevP != null && Number.isFinite(prevP)) {
+      if (r.price > prevP) flash = ' flash-up';
+      else if (r.price < prevP) flash = ' flash-down';
+    }
     const [base, quote] = r.symbol.split('/');
     const pips = r.srcDetail.map(d => {
       const onlySpot = d.markets.length === 1 && d.markets[0] === 'spot';
@@ -243,7 +272,7 @@ function renderTable() {
         <span class="sym-star ${up ? 'up' : 'down'}">${up ? '▲' : '▼'}</span>
         <span class="sym-base">${base}</span><span class="sym-quote">/${quote}</span>
       </span></td>
-      <td class="price-cell">${fmtPrice(r.price)}</td>
+      <td class="price-cell${flash}">${fmtPrice(r.price)}</td>
       <td class="chg-cell ${up ? 'chg-up' : 'chg-down'}">${fmtPct(r.change)}</td>
       <td class="vol-cell">${fmtVol(r.vol)}<div class="vol-bar" style="width:${Math.max(3, (r.vol / maxVol) * 100)}%"></div></td>
       <td class="trades-cell ${r.trades == null ? 'trades-na' : ''}" ${r.tradesApprox ? 'title="оценка: не все биржи отдают число сделок за сутки"' : ''}>${r.tradesApprox ? '≈' : ''}${fmtTrades(r.trades)}</td>
@@ -260,7 +289,11 @@ function renderTable() {
   const totalVol = all.reduce((s, r) => s + r.vol, 0);
   const totalTr = all.reduce((s, r) => s + (r.trades || 0), 0);
   updateStats(all.length, totalVol, totalTr, list.length);
+  for (const r of all) prevPrices.set(r.symbol, r.price);
 }
+
+/** Прошлые цены — для подсветки изменения в таблице */
+const prevPrices = new Map();
 
 function updateStats(coins, vol, trades, shown) {
   el.statCoins.innerHTML = `Монет: <b>${coins}</b>` +
@@ -366,6 +399,7 @@ function buildTfRow() {
     b.onclick = () => {
       state.interval = iv.id;
       el.tfRow.querySelectorAll('.tf-btn').forEach(x => x.classList.toggle('active', x.dataset.iv === iv.id));
+      if (el.lvTf) el.lvTf.value = iv.id; // синхронизация с вкладкой «Уровни»
       if (chart) {
         chart.setPeriod(secToPeriod(iv.sec));
         setHint(`ТФ ${iv.id} — рисуйте лучи, линии и TP уровни`);
@@ -392,6 +426,8 @@ function saveDrawings(sym = state.selected) {
     const pts = o.points || [];
     if (pts.length < need) continue;
     if (pts.some(p => p.timestamp == null || p.value == null)) continue;
+    // уровни (авторисунок) не сохраняем как пользовательские рисунки
+    if (o.extendData && typeof o.extendData === 'object' && o.extendData.isLevel) continue;
     out.push({
       name: o.name,
       points: pts.map(p => ({ timestamp: p.timestamp, value: p.value })),
@@ -596,6 +632,7 @@ function makeLoader() {
             setHint(`ТФ ${ivId}: ${srcs} не поддержали — график из остальных источников`);
           }
           callback(bars, { forward: bars.length >= 300, backward: false });
+          drawLevels(); // чёткие уровни — фоном, не блокирует открытие графика
         } else if (type === 'forward') {
           // подгрузка истории (старше timestamp)
           const r = await fetchKlines(state.selected, ivId, 300, timestamp);
@@ -617,16 +654,43 @@ function makeLoader() {
     subscribeBar({ period, callback }) {
       if (poll) clearInterval(poll);
       const sec = periodToSec(period);
-      const every = sec <= 30 ? 2000 : sec <= 300 ? 3000 : sec <= 3600 ? 6000 : 12000;
-      poll = setInterval(async () => {
+      let lastBar = null;
+      const tickOnce = async () => {
         if (!state.selected) return;
         try {
           const iv = state.intervals.find(i => i.sec === sec);
-          const r = await fetchKlines(state.selected, iv ? iv.id : '5m', 3);
-          const last = (r.candles || [])[r.candles.length - 1];
-          if (last) callback(toBar(last));
+          const ivId = iv ? iv.id : '5m';
+          // свечи (обновляются по TTL кэша) + живая цена (тик каждые 1.2с на сервере)
+          const [kr, tk] = await Promise.all([
+            fetchKlines(state.selected, ivId, 3),
+            fetchTick(state.selected).catch(() => null)
+          ]);
+          const candles = kr.candles || [];
+          const last = candles[candles.length - 1];
+          if (last) {
+            const bar = toBar(last);
+            if (tk && Number.isFinite(tk.price)) {
+              bar.close = tk.price;
+              bar.high = Math.max(bar.high, tk.price);
+              bar.low = Math.min(bar.low, tk.price);
+            }
+            lastBar = bar;
+            callback(bar);
+          } else if (lastBar && tk && Number.isFinite(tk.price)) {
+            // кэш свечей ещё не обновился — двигаем close от живой цены
+            const bar = {
+              ...lastBar,
+              close: tk.price,
+              high: Math.max(lastBar.high, tk.price),
+              low: Math.min(lastBar.low, tk.price)
+            };
+            lastBar = bar;
+            callback(bar);
+          }
         } catch {}
-      }, every);
+      };
+      poll = setInterval(tickOnce, 1500);
+      tickOnce();
     },
     unsubscribeBar() {
       if (poll) { clearInterval(poll); poll = null; }
@@ -637,6 +701,49 @@ function makeLoader() {
 function reloadChart() {
   if (!chart || !state.selected) return;
   chart.setPeriod(secToPeriod(state.intervals.find(i => i.id === state.interval)?.sec || 300));
+}
+
+// ---------- Чёткие уровни на графике ----------
+let levelsToken = 0;
+
+function clearLevelOverlays() {
+  if (!chart) return;
+  try { chart.removeOverlay(o => !!(o && o.extendData && o.extendData.isLevel)); } catch {}
+}
+
+function levelStyles(lv) {
+  const strong = lv.touches >= 3;
+  const color = lv.type === 'R' ? 'rgba(246,70,93,.9)' : 'rgba(46,189,133,.9)';
+  return {
+    line: { color, size: strong ? 1.8 : 1.2, style: strong ? 'solid' : 'dashed' },
+    text: { show: false, color, size: 10 }
+  };
+}
+
+/** Загружает чёткие уровни текущей монеты/ТФ/биржи и рисует горизонтальные линии */
+async function drawLevels() {
+  if (!chart || !state.selected) return;
+  const sym = state.selected, iv = state.interval, token = ++levelsToken;
+  clearLevelOverlays();
+  try {
+    const p = new URLSearchParams({
+      symbol: sym, interval: iv,
+      sources: chartSrcList().join(','),
+      markets: enabledMkList().join(',')
+    });
+    const data = await api('/api/levels?' + p);
+    if (token !== levelsToken || state.selected !== sym || !data || !data.ok) return;
+    for (const lv of (data.top || []).slice(0, 6)) {
+      try {
+        chart.createOverlay({
+          name: 'horizontalStraightLine',
+          points: [{ value: lv.price }],
+          extendData: { isLevel: true, type: lv.type, price: lv.price, touches: lv.touches, strength: lv.strength },
+          styles: levelStyles(lv)
+        });
+      } catch {}
+    }
+  } catch { /* уровни — не критично, молча пропускаем */ }
 }
 
 // ---------- Выбор монеты ----------
@@ -651,6 +758,7 @@ function selectSymbol(sym) {
     chart.setSymbol({ ticker: sym, pricePrecision: pricePrec(price), volumePrecision: 0 });
   } catch (e) { console.error(e); }
   restoreDrawings(sym);
+  drawLevels(); // уровни новой монеты (после очистки старых)
   setHint('Рисуйте:／ линия · ➚ луч · ─ TP · 🏷 метка TP ·斐 Фибо');
 }
 
@@ -683,7 +791,8 @@ el.drawTools.addEventListener('click', e => {
 
   if (btn.id === 'toolUndo') {
     if (!chart) return;
-    const list = chart.getOverlays();
+    // уровни (авторисунок) не удаляются кнопкой отмены — только пользовательские фигуры
+    const list = chart.getOverlays().filter(o => !(o.extendData && typeof o.extendData === 'object' && o.extendData.isLevel));
     if (list.length) {
       chart.removeOverlay({ id: list[list.length - 1].id });
       saveDrawings();
@@ -699,6 +808,7 @@ el.drawTools.addEventListener('click', e => {
       try { localStorage.setItem(DRAW_KEY, JSON.stringify(drawings)); } catch {}
     }
     drawingId = null;
+    drawLevels(); // уровни вернутся после очистки пользовательских рисунков
     return;
   }
 
@@ -837,6 +947,130 @@ async function initMetaSettings() {
   };
 }
 
+// ================= Вкладка «Уровни» и выбор биржи графика =================
+function buildChartSrc() {
+  const sel = el.chSrc;
+  if (!sel) return;
+  sel.innerHTML = '<option value="all">График: все биржи</option>' +
+    state.exchanges.map(e => `<option value="${e.id}">График: ${e.name}</option>`).join('');
+  sel.value = state.chartSrc;
+  sel.onchange = () => {
+    state.chartSrc = sel.value;
+    if (chart) {
+      reloadChart(); // мгновенно перезапросить график с новым источником
+      if (state.selected) prefetchSymbol(state.selected);
+    }
+    drawLevels();
+    if (state.tab === 'levels') loadLevels(true);
+  };
+}
+
+function buildTabs() {
+  el.mainTabs.addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if (btn) showTab(btn.dataset.tab);
+  });
+}
+
+function showTab(tab) {
+  state.tab = tab;
+  el.mainTabs.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  const levels = tab === 'levels';
+  el.layout.hidden = levels;
+  el.levelsPanel.hidden = !levels;
+  if (levels) {
+    loadLevels(false);
+  } else if (chart) {
+    setTimeout(() => { try { chart.resize(); } catch {} }, 60);
+  }
+}
+
+function buildLvControls() {
+  if (!el.lvTf || !el.lvBody) return;
+  el.lvTf.innerHTML = state.intervals.map(i => `<option value="${i.id}">${i.id}</option>`).join('');
+  el.lvTf.value = state.interval;
+  el.lvTf.onchange = () => {
+    state.interval = el.lvTf.value;
+    buildTfRow(); // синхронизируем строку ТФ графика
+    reloadChart();
+    loadLevels(true);
+  };
+  el.lvRefresh.onclick = () => loadLevels(true);
+  el.lvAuto.onchange = () => {
+    if (state.lv.timer) { clearInterval(state.lv.timer); state.lv.timer = null; }
+    const sec = Number(el.lvAuto.value) || 0;
+    if (sec > 0) state.lv.timer = setInterval(() => loadLevels(true), sec * 1000);
+  };
+  // клик по строке уровня → вкладка «Скринер» и график этой монеты
+  el.lvBody.addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-sym]');
+    if (!tr) return;
+    showTab('screener');
+    selectSymbol(tr.dataset.sym);
+  });
+}
+
+async function loadLevels(force) {
+  const now = Date.now();
+  if (!force && state.lv.ts && now - state.lv.ts < 30000 && state.lv.interval === state.interval) return;
+  state.lv.interval = state.interval;
+  if (el.lvStatus) el.lvStatus.textContent = 'Рассчитываем уровни…';
+  if (el.lvRefresh) el.lvRefresh.disabled = true;
+  try {
+    const p = new URLSearchParams({
+      interval: state.interval,
+      top: '20',
+      sources: enabledExList().join(','),
+      lsources: chartSrcList().join(','),
+      markets: enabledMkList().join(',')
+    });
+    if (!p.get('sources') || !p.get('lsources')) {
+      if (el.lvStatus) el.lvStatus.textContent = 'Включите хотя бы одну биржу';
+      return;
+    }
+    const data = await api('/api/levels/watch?' + p);
+    state.lv.ts = Date.now();
+    state.lv.items = data.items || [];
+    renderLevelsTable();
+    if (el.lvStatus) {
+      el.lvStatus.textContent =
+        `Обновлено ${new Date(state.lv.ts).toLocaleTimeString('ru-RU')} · ${state.lv.items.length} монет · ТФ ${state.interval}`;
+    }
+  } catch (e) {
+    if (el.lvStatus) el.lvStatus.textContent = 'Ошибка: ' + (e.message || e);
+  } finally {
+    if (el.lvRefresh) el.lvRefresh.disabled = false;
+  }
+}
+
+function renderLevelsTable() {
+  const items = state.lv.items || [];
+  if (!items.length) {
+    el.lvBody.innerHTML = '<tr><td colspan="9" class="empty">Нет данных — включите биржи и нажмите «Обновить»</td></tr>';
+    return;
+  }
+  const cell = (lv, cls) => lv
+    ? `<td class="${cls}">${fmtPrice(lv.price)}<span class="lv-touch" title="касаний: ${lv.touches}, сила: ${lv.strength}">●${lv.touches}</span></td>`
+    : '<td class="lv-na">—</td>';
+  el.lvBody.innerHTML = items.map((it, i) => {
+    const lv = it.levels && it.levels.ok ? it.levels : null;
+    const up = it.change >= 0;
+    const [base, quote] = it.symbol.split('/');
+    const touches = lv ? (lv.top || []).reduce((s, x) => s + x.touches, 0) : null;
+    return `<tr data-sym="${it.symbol}">
+      <td>${i + 1}</td>
+      <td><span class="sym-cell"><span class="sym-star ${up ? 'up' : 'down'}">${up ? '▲' : '▼'}</span><span class="sym-base">${base}</span><span class="sym-quote">/${quote || ''}</span></span></td>
+      <td class="price-cell">${fmtPrice(it.price)}</td>
+      <td class="chg-cell ${up ? 'chg-up' : 'chg-down'}">${fmtPct(it.change)}</td>
+      ${cell(lv && lv.r[1], 'lv-r')}
+      ${cell(lv && lv.r[0], 'lv-r lv-r1')}
+      ${cell(lv && lv.s[0], 'lv-s lv-s1')}
+      ${cell(lv && lv.s[1], 'lv-s')}
+      <td class="lv-strength">${touches != null ? touches : '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
 // ================= Старт =================
 async function boot() {
   try {
@@ -848,6 +1082,9 @@ async function boot() {
     renderModeBadge();
     buildToggles();
     buildTfRow();
+    buildChartSrc();
+    buildTabs();
+    buildLvControls();
     updateSortHeaders();
   } catch (e) {
     console.error('bootstrap', e);
@@ -860,7 +1097,7 @@ async function boot() {
   await refreshTickers();
   updateAgo();
 
-  setInterval(refreshTickers, 10000);
+  setInterval(refreshTickers, 5000); // данные по всем монетам — каждые 5 секунд
   setInterval(updateAgo, 1000);
   setInterval(async () => {
     try {
@@ -878,7 +1115,10 @@ async function boot() {
 }
 
 // Отладочный хук: const/let внутри IIFE недоступны снаружи (нужен интеграционному harness)
-window.__app = { state, chartCache, renderTable, selectSymbol, prefetchSymbol };
+window.__app = {
+  state, chartCache, renderTable, selectSymbol, prefetchSymbol,
+  drawLevels, loadLevels, showTab, chartSrcList
+};
 
 boot();
 })();

@@ -304,3 +304,105 @@ body {
   .table-card { max-height: 420px; }
   .chart-card { min-height: 560px; }
 }
+
+/* ============ Вкладки: Скринер / Уровни ============ */
+[hidden] { display: none !important; }
+
+.tabbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px 0;
+}
+.tab-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--text2);
+  font: inherit;
+  font-weight: 600;
+  padding: 7px 18px;
+  border-radius: 8px 8px 0 0;
+  cursor: pointer;
+}
+.tab-btn:hover { color: var(--text); background: var(--panel2); }
+.tab-btn.active {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.tab-hint { color: var(--text3); font-size: 12px; margin-left: 10px; }
+
+/* ============ Вкладка «Уровни» ============ */
+.levels-card {
+  margin: 0 16px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 480px;
+}
+.lv-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel2);
+}
+.lv-title { font-weight: 700; }
+.lv-lab { color: var(--text2); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.lv-select {
+  background: var(--chip);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+}
+.lv-status { color: var(--text3); font-size: 12px; margin-left: auto; }
+.lv-scroll { overflow: auto; flex: 1; max-height: calc(100vh - 300px); }
+.lv-scroll table { width: 100%; border-collapse: collapse; }
+.lv-scroll th, .lv-scroll td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+.lv-scroll th { position: sticky; top: 0; background: var(--panel2); color: var(--text2); font-size: 12px; z-index: 1; }
+.lv-scroll th:nth-child(2), .lv-scroll td:nth-child(2) { text-align: left; }
+.lv-scroll tbody tr { cursor: pointer; }
+.lv-scroll tbody tr:hover { background: rgba(41, 98, 255, .08); }
+.lv-r-h { color: var(--down) !important; }
+.lv-s-h { color: var(--up) !important; }
+.lv-r { color: #ff8a98; }
+.lv-s { color: #6fe0b6; }
+.lv-r1, .lv-s1 { font-weight: 700; }
+.lv-na { color: var(--text3); }
+.lv-touch { font-size: 10px; color: var(--text3); margin-left: 6px; }
+.lv-strength { color: var(--text2); font-family: var(--mono); }
+#levelsTable td:first-child { color: var(--text3); }
+
+/* ============ Выбор биржи графика ============ */
+.chart-head-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ch-src {
+  background: var(--chip);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ch-src:hover { border-color: var(--accent); }
+
+/* ============ «Живая» цена в таблице ============ */
+@keyframes flashUp { 0% { background: rgba(46, 189, 133, .38); } 100% { background: transparent; } }
+@keyframes flashDown { 0% { background: rgba(246, 70, 93, .38); } 100% { background: transparent; } }
+.price-cell.flash-up { animation: flashUp .9s ease-out; border-radius: 4px; }
+.price-cell.flash-down { animation: flashDown .9s ease-out; border-radius: 4px; }

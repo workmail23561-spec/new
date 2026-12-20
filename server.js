@@ -21,12 +21,14 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const FORCE_DEMO = process.env.DEMO === '1';
 
-const TICKER_TTL = 8000;
+const TICKER_TTL = 4500;            // таблица опрашивается каждые 5с — данные всегда свежие
 const KLINE_TTL_LATEST = 6000;      // свежие свечи обычных ТФ
 const KLINE_TTL_FAST = 2500;        // секундные ТФ — почти без кэша
 const KLINE_TTL_HISTORY = 600000;   // история (before) не меняется — кэшируем надолго
 const BASE_TTL_LATEST = 8000;       // базовые страницы бирж (между ТФ общий базовый интервал)
 const BASE_TTL_HISTORY = 300000;
+const TICK_TTL = 1200;              // цена для живого графика — почти реальное время
+const LEVELS_TTL = 60000;           // уровни считаются по свечам — кэш на минуту
 const MIN_QUOTE_VOL = 100000; // не тащим микрокапы с бирж
 
 // ---------- Режим live/demo ----------
@@ -54,6 +56,8 @@ const klineFastCache = new TtlCache(KLINE_TTL_FAST);
 const klineHistoryCache = new TtlCache(KLINE_TTL_HISTORY);
 const baseCacheLatest = new TtlCache(BASE_TTL_LATEST);
 const baseCacheHistory = new TtlCache(BASE_TTL_HISTORY);
+const tickCache = new TtlCache(TICK_TTL);
+const levelsCache = new TtlCache(LEVELS_TTL);
 function clearAllCaches() {
   tickerCache.clear();
   klineCache.clear();
@@ -61,6 +65,8 @@ function clearAllCaches() {
   klineHistoryCache.clear();
   baseCacheLatest.clear();
   baseCacheHistory.clear();
+  tickCache.clear();
+  levelsCache.clear();
 }
 let lastGoodTickers = null; // для живого режима: переживает падения отдельных бирж
 
@@ -408,6 +414,160 @@ async function getKlines(params) {
   return payload;
 }
 
+// ---------- Живая цена одного символа (для обновления последней свечи графика) ----------
+async function getTick({ symbol, sources, markets }) {
+  const key = `${symbol}|${sources.join(',')}|${markets.join(',')}`;
+  const hit = tickCache.get(key);
+  if (hit !== undefined) return hit;
+  return tickCache.getOrCompute(key, async () => {
+    if (mode === 'demo') {
+      const maps = demo.tickers(Date.now());
+      const srcMap = maps instanceof Map ? maps.get(symbol) : maps[symbol];
+      if (!srcMap) return null;
+      let pW = 0, w = 0, cW = 0;
+      for (const s of sources) {
+        const mk = srcMap[s];
+        if (!mk) continue;
+        for (const m of markets) {
+          const t = mk[m];
+          if (!t || !Number.isFinite(t.price)) continue;
+          const wt = Math.max(t.quoteVol || 0, 1);
+          pW += t.price * wt;
+          cW += (t.change || 0) * wt;
+          w += wt;
+        }
+      }
+      return w > 0 ? { price: pW / w, change: cW / w, ts: Date.now() } : null;
+    }
+    // живой режим: одна свеча 1m у выбранных источников — дёшево и почти в реальном времени
+    const res = await buildLiveKlines({ symbol, intervalSec: 60, sources, markets, limit: 1, before: null });
+    const last = res.candles && res.candles[res.candles.length - 1];
+    return last ? { price: last.c, change: null, ts: Date.now() } : null;
+  });
+}
+
+// ---------- Ключевые уровни (чёткие поддержки/сопротивления) ----------
+// Пивоты (локальные экстремумы ±2 свечи) → кластеризация по цене (допуск = 0.6×ATR)
+// → «чёткий» уровень = минимум 2 касания. Отдаём ближайшие R1..R4 / S1..S4 и топ по силе.
+function computeLevels(candles, priceNow) {
+  if (!Array.isArray(candles) || candles.length < 40) return null;
+  const n = candles.length;
+  let atr = 0;
+  const c14 = Math.min(14, n - 1);
+  for (let i = n - c14; i < n; i++) atr += Math.max(candles[i].h - candles[i].l, 0);
+  atr /= c14;
+  const last = candles[n - 1];
+  const price = Number.isFinite(priceNow) && priceNow > 0 ? priceNow : last.c;
+  if (!Number.isFinite(price) || price <= 0) return null;
+  // допуск кластеризации: 0.4×ATR, но не уже 0.05% и не шире 0.4% от цены
+  const tol = Math.min(Math.max(atr * 0.4, price * 0.0005), price * 0.004);
+
+  const K = 2;
+  const pivots = [];
+  for (let i = K; i < n - K; i++) {
+    let isH = true, isL = true;
+    for (let j = i - K; j <= i + K; j++) {
+      if (j === i) continue;
+      if (candles[j].h >= candles[i].h) isH = false;
+      if (candles[j].l <= candles[i].l) isL = false;
+      if (!isH && !isL) break;
+    }
+    if (isH) pivots.push({ p: candles[i].h, q: candles[i].q || 0 });
+    if (isL) pivots.push({ p: candles[i].l, q: candles[i].q || 0 });
+  }
+  if (pivots.length < 6) return null;
+
+  pivots.sort((a, b) => a.p - b.p);
+  const clusters = [];
+  for (const pv of pivots) {
+    const c = clusters[clusters.length - 1];
+    if (c && pv.p - c.hi <= tol) {
+      c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p;
+    } else {
+      clusters.push({ sumP: pv.p, n: 1, q: pv.q, hi: pv.p });
+    }
+  }
+  const graded = clusters.map(c => ({ price: c.sumP / c.n, touches: c.n, vol: c.q }));
+  // «чёткие» уровни — минимум 2 касания; если их мало, добавляем одиночные пивоты
+  let levels = graded.filter(l => l.touches >= 2);
+  if (levels.length < 4) levels = graded;
+  if (levels.length < 2) return null;
+
+  const maxQ = Math.max(...levels.map(l => l.vol), 1);
+  for (const l of levels) {
+    l.dist = Math.abs(l.price - price) / price;
+    l.type = l.price >= price ? 'R' : 'S';
+    l.strength = Math.round((l.touches + 2 * (l.vol / maxQ)) * 10) / 10;
+    l.price = Math.round(l.price * 1e8) / 1e8;
+    delete l.vol;
+  }
+  const r = levels.filter(l => l.type === 'R').sort((a, b) => a.price - b.price); // R1 ближе к цене
+  const s = levels.filter(l => l.type === 'S').sort((a, b) => b.price - a.price); // S1 ближе к цене
+  const top = [...levels].sort((a, b) => b.strength - a.strength || a.dist - b.dist).slice(0, 8);
+  return { price, atr, r: r.slice(0, 4), s: s.slice(0, 4), top, pivots: pivots.length };
+}
+
+async function getLevels({ symbol, interval, sources, markets }) {
+  const key = `${symbol}|${interval}|${sources.join(',')}|${markets.join(',')}`;
+  const hit = levelsCache.get(key);
+  if (hit !== undefined) return hit;
+  return levelsCache.getOrCompute(key, async () => {
+    const kl = await getKlines({ symbol, interval, sources, markets, limit: 400, before: null });
+    const lv = computeLevels(kl.candles, null);
+    if (!lv) return { symbol, interval, ok: false };
+    return { symbol, interval, ok: true, ...lv };
+  });
+}
+
+/** Агрегация цены/изменения/объёма строки тикера по выбранным источникам (как в таблице) */
+function aggRow(row, sources, markets) {
+  let pW = 0, w = 0, cW = 0, vol = 0;
+  for (const s of sources) {
+    const mk = row.src && row.src[s];
+    if (!mk) continue;
+    for (const m of markets) {
+      const t = mk[m];
+      if (!t || !Number.isFinite(t.price)) continue;
+      const wt = Math.max(t.quoteVol || 0, 1);
+      pW += t.price * wt;
+      cW += (t.change || 0) * wt;
+      w += wt;
+      vol += t.quoteVol || 0;
+    }
+  }
+  return w > 0 ? { price: pW / w, change: cW / w, vol } : null;
+}
+
+/** Уровни для топ-N монет по объёму (вкладка «Уровни») */
+async function levelsWatch({ interval, top, sources, markets, lsources }) {
+  const tickers = await getTickers();
+  const scored = [];
+  for (const row of tickers.rows) {
+    const agg = aggRow(row, sources, markets);
+    if (agg) scored.push({ symbol: row.symbol, ...agg });
+  }
+  scored.sort((a, b) => b.vol - a.vol);
+  const picked = scored.slice(0, top);
+
+  const items = new Array(picked.length);
+  let idx = 0;
+  async function worker() {
+    while (idx < picked.length) {
+      const i = idx++;
+      const it = picked[i];
+      try {
+        const lv = await getLevels({ symbol: it.symbol, interval, sources: lsources, markets });
+        items[i] = { ...it, levels: lv };
+      } catch (e) {
+        items[i] = { ...it, levels: null, error: String(e.message || e) };
+      }
+    }
+  }
+  const nWorkers = Math.min(6, picked.length);
+  await Promise.all(Array.from({ length: nWorkers }, () => worker()));
+  return { interval, ts: Date.now(), lsources, items };
+}
+
 // ---------- HTTP ----------
 class BadRequest extends Error {}
 function badRequest(msg) { return new BadRequest(msg); }
@@ -517,6 +677,45 @@ const server = http.createServer(async (req, res) => {
         before: q.get('before') ? Number(q.get('before')) : null
       });
       return sendJson(res, payload);
+    }
+
+    if (p === '/api/tick') {
+      const q = url.searchParams;
+      const symbol = q.get('symbol');
+      if (!symbol) throw badRequest('не указан символ');
+      const out = await getTick({
+        symbol,
+        sources: (q.get('sources') || 'binance').split(',').filter(Boolean),
+        markets: (q.get('markets') || 'spot,futures').split(',').filter(Boolean)
+      });
+      return sendJson(res, out || { price: null, ts: Date.now() });
+    }
+
+    if (p === '/api/levels') {
+      const q = url.searchParams;
+      const symbol = q.get('symbol');
+      if (!symbol) throw badRequest('не указан символ');
+      const out = await getLevels({
+        symbol,
+        interval: q.get('interval') || '5m',
+        sources: (q.get('sources') || 'binance').split(',').filter(Boolean),
+        markets: (q.get('markets') || 'spot,futures').split(',').filter(Boolean)
+      });
+      return sendJson(res, out);
+    }
+
+    if (p === '/api/levels/watch') {
+      const q = url.searchParams;
+      const sources = (q.get('sources') || 'binance,bybit,okx,gate,kucoin,mexc,bitget').split(',').filter(Boolean);
+      const lsources = (q.get('lsources') || sources[0]).split(',').filter(Boolean);
+      const out = await levelsWatch({
+        interval: q.get('interval') || '5m',
+        top: Math.min(Math.max(parseInt(q.get('top') || '20', 10) || 20, 5), 30),
+        sources,
+        markets: (q.get('markets') || 'spot,futures').split(',').filter(Boolean),
+        lsources
+      });
+      return sendJson(res, out);
     }
 
     if (p === '/api/health') {
