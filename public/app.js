@@ -25,7 +25,7 @@ const state = {
   ind: { VOL: true, Trades: true }
 };
 
-const EX_ABBR = { binance: 'BN', bybit: 'BB', okx: 'OK', gate: 'GT', kucoin: 'KC', mexc: 'MX', bitget: 'BG' };
+const EX_ABBR = { binance: 'BN', bybit: 'BB', okx: 'OK', gate: 'GT', kucoin: 'KC', mexc: 'MX', bitget: 'BG', metastock: 'MS' };
 const EX_NAME = {}; // заполнится из bootstrap
 
 const $ = s => document.querySelector(s);
@@ -160,11 +160,15 @@ function renderTable() {
   const maxVol = list.reduce((m, r) => Math.max(m, r.vol), 0) || 1;
 
   if (!list.length) {
-    el.tbody.innerHTML = `<tr><td colspan="7" class="empty">${
-      state.enabledEx.size === 0 || state.enabledMk.size === 0
-        ? 'Включите хотя бы одну биржу и один рынок в шапке'
-        : 'Ничего не найдено — измените фильтры'
-    }</td></tr>`;
+    let msg;
+    if (state.enabledEx.size === 0 || state.enabledMk.size === 0) {
+      msg = 'Включите хотя бы одну биржу и один рынок в шапке';
+    } else if (state.filters.search || state.filters.minVol || state.filters.minTrades || state.filters.minChg) {
+      msg = 'Ничего не найдено — измените фильтры';
+    } else {
+      msg = 'Нет данных у включённых источников — включите биржи или настройте папку MetaStock (⚙ в шапке)';
+    }
+    el.tbody.innerHTML = `<tr><td colspan="7" class="empty">${msg}</td></tr>`;
     updateStats(0, 0, 0);
     return;
   }
@@ -390,7 +394,12 @@ function initChart() {
     calc: list => list.map(d => ({ trades: Number(d.tr) || 0 }))
   });
 
-  chart = kc.init('#chart', {
+  // klinecharts v10: init принимает id БЕЗ '#' либо DOM-элемент
+  const chartEl = document.getElementById('chart');
+  if (!chartEl) { setHint('Ошибка инициализации графика: контейнер не найден'); return; }
+
+  try {
+  chart = kc.init(chartEl, {
     styles: {
       grid: {
         horizontal: { color: '#171d2a' },
@@ -432,6 +441,11 @@ function initChart() {
       }
     }
   });
+  } catch (err) {
+    console.error('chart init failed:', err);
+    setHint('Ошибка инициализации графика: ' + (err && err.message ? err.message : err));
+    return;
+  }
   if (!chart) { setHint('Ошибка инициализации графика'); return; }
 
   chart.setDataLoader(makeLoader());
@@ -709,6 +723,51 @@ el.tbody.addEventListener('click', e => {
   if (tr) selectSymbol(tr.dataset.sym);
 });
 
+// ================= MetaStock (папка CSV-экспорта) =================
+async function initMetaSettings() {
+  const btn = document.getElementById('metaSettings');
+  if (!btn) return;
+  let current = '';
+  try {
+    const s = await api('/api/settings');
+    current = s.metastockDir || '';
+  } catch {}
+  const paint = () => {
+    btn.classList.toggle('configured', !!current);
+    btn.title = current
+      ? `MetaStock: ${current} — нажмите, чтобы изменить папку`
+      : 'Папка с CSV-экспортом MetaStock — котировки подключаются как источник данных';
+  };
+  paint();
+  btn.onclick = async () => {
+    const val = window.prompt(
+      'Папка с CSV/ASCII-экспортом MetaStock\n' +
+      '(колонки: date, time, open, high, low, close, volume; имя файла = символу, например BTCUSDT.csv):',
+      current
+    );
+    if (val === null) return;
+    try {
+      const r = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ metastockDir: val.trim() })
+      });
+      const j = await r.json();
+      current = j.metastockDir || '';
+      paint();
+      await refreshTickers();
+      reloadChart();
+      if (current && !j.metastockReady) {
+        setHint('Папка не найдена или пуста: ' + current);
+      } else if (current) {
+        setHint('MetaStock подключён: ' + current);
+      }
+    } catch (e) {
+      window.alert('Не удалось сохранить настройку: ' + e);
+    }
+  };
+}
+
 // ================= Старт =================
 async function boot() {
   try {
@@ -728,6 +787,7 @@ async function boot() {
   }
 
   initChart();
+  initMetaSettings();
   await refreshTickers();
   updateAgo();
 

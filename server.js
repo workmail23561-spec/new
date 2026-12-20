@@ -13,6 +13,7 @@ import { TtlCache, probeLive } from './lib/util.js';
 import { rollupCandles, mergeCandleStreams } from './lib/aggregator.js';
 import { demo } from './lib/demo.js';
 import { adapters, adapterList } from './exchanges/index.js';
+import { setMetaDir, getMetaDir, metaAvailable, metaTickers, metaCandles } from './lib/metastock.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -48,6 +49,53 @@ async function refreshMode() {
 const tickerCache = new TtlCache(TICKER_TTL);
 const klineCache = new TtlCache(KLINE_TTL_LATEST);
 let lastGoodTickers = null; // для живого режима: переживает падения отдельных бирж
+
+// ---------- Настройки (MetaStock и др.) ----------
+const SETTINGS_FILE = path.join(__dirname, '.settings.json');
+async function loadSettings() {
+  try { return JSON.parse(await fs.readFile(SETTINGS_FILE, 'utf8')); } catch { return {}; }
+}
+async function saveSettings(s) {
+  try { await fs.writeFile(SETTINGS_FILE, JSON.stringify(s, null, 2)); } catch (e) { console.error('settings save:', e.message); }
+}
+
+/** Добавить данные MetaStock в payload тикеров */
+async function mergeMetaTickers(payload) {
+  if (!getMetaDir()) return payload;
+  try {
+    const rows = await metaTickers(Date.now());
+    const bySym = new Map(payload.rows.map(r => [r.symbol, r]));
+    for (const t of rows) {
+      let row = bySym.get(t.symbol);
+      if (!row) {
+        row = { symbol: t.symbol, src: {} };
+        payload.rows.push(row);
+        bySym.set(t.symbol, row);
+      }
+      row.src.metastock = row.src.metastock || {};
+      row.src.metastock.spot = normalizeTickerRow(t);
+    }
+    payload.rows = sortRows(payload.rows);
+  } catch (e) {
+    payload.metaError = String(e.message || e);
+  }
+  return payload;
+}
+
+/** Свечи MetaStock в общий поток (источник metastock, рынок spot) */
+async function pushMetaStream({ symbol, intervalSec, sources, markets, streams, used, errors }) {
+  if (!sources.includes('metastock') || !markets.includes('spot')) return;
+  try {
+    const candles = await metaCandles(symbol, intervalSec);
+    if (candles && candles.length) {
+      streams.push(candles);
+      used.metastock = used.metastock || {};
+      used.metastock.spot = candles.length;
+    }
+  } catch (e) {
+    errors.push({ src: 'metastock', market: 'spot', error: String(e.message || e) });
+  }
+}
 
 // ---------- Тикеры ----------
 function normalizeTickerRow(t) {
@@ -101,10 +149,11 @@ async function getTickers() {
   if (mode === 'demo') {
     const now = Date.now();
     const maps = demo.tickers(now); // symbol -> src -> market -> t
-    return { mode, ts: now, rows: demoRowsToPayload(maps), errors: [] };
+    const payload = { mode, ts: now, rows: demoRowsToPayload(maps), errors: [] };
+    return mergeMetaTickers(payload);
   }
   const cached = tickerCache.get('live');
-  if (cached) return cached;
+  if (cached) return mergeMetaTickers(cached);
 
   const built = await tickerCache.getOrCompute('live', async () => {
     const { data, errors } = await buildLiveTickers();
@@ -112,7 +161,7 @@ async function getTickers() {
     const payload = liveRowsToPayload(data, errors);
     return payload;
   });
-  return built;
+  return mergeMetaTickers(built);
 }
 
 function liveRowsToPayload(data, errors) {
@@ -235,6 +284,7 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
       errors.push({ src, market, error: String(r.reason?.message || r.reason) });
     }
   });
+  await pushMetaStream({ symbol, intervalSec, sources, markets, streams, used, errors });
   let candles = mergeCandleStreams(streams);
   if (candles.length > limit) candles = candles.slice(-limit);
   return { candles, sources: used, errors };
@@ -258,6 +308,7 @@ async function getKlines(params) {
     const need = Math.min(limit + 5, 800);
     const streams = [];
     const used = {};
+    const errors = [];
     const per = demo.klines(symbol, sec, need, genRef);
     for (const src of sources) {
       if (!per[src]) continue;
@@ -270,10 +321,11 @@ async function getKlines(params) {
         }
       }
     }
+    await pushMetaStream({ symbol, intervalSec: sec, sources, markets, streams, used, errors });
     let candles = mergeCandleStreams(streams);
     if (before) candles = candles.filter(k => k.t < before);
     if (candles.length > limit) candles = candles.slice(-limit);
-    const payload = { mode, symbol, interval, candles, sources: used, errors: [] };
+    const payload = { mode, symbol, interval, candles, sources: used, errors };
     klineCache.set('demo:' + cacheKey, payload);
     return payload;
   }
@@ -325,6 +377,18 @@ async function serveStatic(req, res, urlPath) {
   }
 }
 
+function readBody(req, limit = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', c => {
+      data += c;
+      if (data.length > limit) { reject(new Error('too large')); req.destroy(); }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
 function sendJson(res, obj, status = 200) {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
@@ -347,6 +411,27 @@ const server = http.createServer(async (req, res) => {
         markets: MARKETS,
         intervals: INTERVALS,
         now: Date.now()
+      });
+    }
+
+    if (p === '/api/settings' && req.method === 'GET') {
+      return sendJson(res, {
+        metastockDir: getMetaDir(),
+        metastockReady: await metaAvailable()
+      });
+    }
+    if (p === '/api/settings' && (req.method === 'POST' || req.method === 'PUT')) {
+      const raw = await readBody(req);
+      let parsed = {};
+      try { parsed = JSON.parse(raw || '{}'); } catch {}
+      setMetaDir(parsed.metastockDir || null);
+      await saveSettings({ metastockDir: getMetaDir() });
+      tickerCache.clear();
+      klineCache.clear();
+      return sendJson(res, {
+        ok: true,
+        metastockDir: getMetaDir(),
+        metastockReady: await metaAvailable()
       });
     }
 
@@ -384,11 +469,29 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---------- Запуск ----------
-await refreshMode();
-setInterval(refreshMode, 120_000).unref();
+export async function startServer({ port = PORT, host = HOST } = {}) {
+  const settings = await loadSettings();
+  if (settings.metastockDir) setMetaDir(settings.metastockDir);
+  await refreshMode();
+  setInterval(refreshMode, 120_000).unref();
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      const actualPort = server.address().port;
+      console.log('Crypto Screener Pro');
+      console.log(`  режим: ${mode === 'demo' ? 'DEMO (биржи недоступны)' : 'LIVE (реальные данные)'}`);
+      console.log(`  http://localhost:${actualPort}`);
+      resolve({ server, port: actualPort });
+    });
+  });
+}
 
-server.listen(PORT, HOST, () => {
-  console.log(`Crypto Screener Pro`);
-  console.log(`  режим: ${mode === 'demo' ? 'DEMO (биржи недоступны)' : 'LIVE (реальные данные)'}`);
-  console.log(`  http://localhost:${PORT}`);
-});
+// Запуск при прямом вызове `node server.js` (не при импорте из Electron)
+const invokedDirectly = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  startServer().catch(err => {
+    console.error('Не удалось запустить сервер:', err);
+    process.exit(1);
+  });
+}

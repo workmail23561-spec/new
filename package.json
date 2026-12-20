@@ -1,15 +1,20 @@
 {
   "name": "crypto-screener-pro",
-  "version": "1.0.0",
-  "description": "Продвинутый крипто-скринер: Binance, Bybit, OKX, Gate.io, KuCoin, MEXC, Bitget — спот + фьючерсы, графики, фильтры, рисование",
+  "version": "1.1.0",
+  "description": "Продвинутый крипто-скринер: Binance, Bybit, OKX, Gate.io, KuCoin, MEXC, Bitget, MetaStock — спот + фьючерсы, графики, фильтры, рисование",
   "type": "module",
-  "main": "server.js",
+  "main": "desktop/main.js",
   "scripts": {
     "start": "node server.js",
-    "demo": "DEMO=1 node server.js"
+    "demo": "node -e \"process.env.DEMO='1';import('./server.js')\"",
+    "app": "electron .",
+    "dist:win": "npx @electron/packager . \"CryptoScreener\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=\"^/\\.git\" --ignore=\"^/dist\" --ignore=\"^/node_modules\""
   },
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
 }
