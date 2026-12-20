@@ -1,0 +1,394 @@
+// Crypto Screener Pro — сервер агрегации данных бирж
+// Отдаёт статику фронтенда + API тикеров и свечей.
+// Если биржи недоступны (нет интернета/песочница) — автоматически
+// переходит в DEMO-режим с реалистичными синтетическими данными.
+
+import http from 'node:http';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { INTERVALS, EXCHANGES, MARKETS, pickBaseInterval } from './lib/config.js';
+import { TtlCache, probeLive } from './lib/util.js';
+import { rollupCandles, mergeCandleStreams } from './lib/aggregator.js';
+import { demo } from './lib/demo.js';
+import { adapters, adapterList } from './exchanges/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
+const FORCE_DEMO = process.env.DEMO === '1';
+
+const TICKER_TTL = 8000;
+const KLINE_TTL_LATEST = 4000;
+const KLINE_TTL_HISTORY = 20000;
+const MIN_QUOTE_VOL = 100000; // не тащим микрокапы с бирж
+
+// ---------- Режим live/demo ----------
+let mode = 'demo';
+async function refreshMode() {
+  if (FORCE_DEMO) { mode = 'demo'; return; }
+  try {
+    const live = await probeLive();
+    const next = live ? 'live' : 'demo';
+    if (next !== mode) {
+      console.log(`[mode] переключение: ${mode} -> ${next}`);
+      tickerCache.clear();
+      klineCache.clear();
+      lastGoodTickers = null;
+    }
+    mode = next;
+  } catch {
+    mode = 'demo';
+  }
+}
+
+// ---------- Кэши ----------
+const tickerCache = new TtlCache(TICKER_TTL);
+const klineCache = new TtlCache(KLINE_TTL_LATEST);
+let lastGoodTickers = null; // для живого режима: переживает падения отдельных бирж
+
+// ---------- Тикеры ----------
+function normalizeTickerRow(t) {
+  return {
+    price: t.price,
+    change: Math.round((t.change || 0) * 100) / 100,
+    quoteVol: Math.round(t.quoteVol || 0),
+    baseVol: Math.round(t.baseVol || 0),
+    trades: t.trades != null && Number.isFinite(t.trades) ? Math.round(t.trades) : null
+  };
+}
+
+async function buildLiveTickers() {
+  const jobs = [];
+  for (const ad of adapterList) {
+    for (const market of ['spot', 'futures']) {
+      jobs.push(
+        ad.tickers(market)
+          .then(list => ({ ad: ad.id, market, ok: true, list }))
+          .catch(err => ({ ad: ad.id, market, ok: false, error: String(err.message || err) }))
+      );
+    }
+  }
+  const results = await Promise.all(jobs);
+
+  const data = {}; // src -> market -> Map(symbol -> ticker)
+  const errors = [];
+  for (const r of results) {
+    if (!r.ok) {
+      errors.push({ src: r.ad, market: r.market, error: r.error });
+      // подставляем прошлые данные этой биржи, если были
+      const prev = lastGoodTickers?.data?.[r.ad]?.[r.market];
+      if (prev) {
+        data[r.ad] = data[r.ad] || {};
+        data[r.ad][r.market] = prev;
+      }
+      continue;
+    }
+    const m = new Map();
+    for (const t of r.list) {
+      if ((t.quoteVol || 0) < MIN_QUOTE_VOL) continue;
+      m.set(t.symbol, normalizeTickerRow(t));
+    }
+    data[r.ad] = data[r.ad] || {};
+    data[r.ad][r.market] = m;
+  }
+  return { data, errors };
+}
+
+async function getTickers() {
+  if (mode === 'demo') {
+    const now = Date.now();
+    const maps = demo.tickers(now); // symbol -> src -> market -> t
+    return { mode, ts: now, rows: demoRowsToPayload(maps), errors: [] };
+  }
+  const cached = tickerCache.get('live');
+  if (cached) return cached;
+
+  const built = await tickerCache.getOrCompute('live', async () => {
+    const { data, errors } = await buildLiveTickers();
+    lastGoodTickers = { data, errors };
+    const payload = liveRowsToPayload(data, errors);
+    return payload;
+  });
+  return built;
+}
+
+function liveRowsToPayload(data, errors) {
+  // symbol -> { src -> market -> t }
+  const rows = new Map();
+  for (const src of Object.keys(data)) {
+    for (const market of Object.keys(data[src])) {
+      for (const [symbol, t] of data[src][market]) {
+        let row = rows.get(symbol);
+        if (!row) { row = {}; rows.set(symbol, row); }
+        row[src] = row[src] || {};
+        row[src][market] = t;
+      }
+    }
+  }
+  return {
+    mode: 'live',
+    ts: Date.now(),
+    errors,
+    rows: sortRows([...rows.entries()].map(([symbol, src]) => ({ symbol, src })))
+  };
+}
+
+function demoRowsToPayload(maps) {
+  const rows = [];
+  for (const [symbol, srcMap] of maps) {
+    const src = {};
+    for (const [s, mkMap] of Object.entries(srcMap)) {
+      src[s] = {};
+      for (const [mk, t] of Object.entries(mkMap)) {
+        src[s][mk] = normalizeTickerRow(t);
+      }
+    }
+    rows.push({ symbol, src });
+  }
+  return sortRows(rows);
+}
+
+function sortRows(rows) {
+  // базовая сортировка по суммарному объёму (сервер отдаёт уже упорядоченно;
+  // клиент пересчитывает под свои включённые биржи)
+  for (const r of rows) {
+    let v = 0;
+    for (const mk of Object.values(r.src)) {
+      for (const t of Object.values(mk)) v += t.quoteVol || 0;
+    }
+    r._v = v;
+  }
+  rows.sort((a, b) => b._v - a._v);
+  for (const r of rows) delete r._v;
+  return rows;
+}
+
+// ---------- Свечи ----------
+async function fetchBaseCandles(adapter, symbol, market, baseSec, need, before) {
+  const maxPages = 4;
+  const perPage = Math.min(need, 1000);
+  let out = [];
+  let b = before || null;
+  const seen = new Set();
+  for (let page = 0; page < maxPages && out.length < need; page++) {
+    const list = await adapter.klines(symbol, market, baseSec, perPage, b);
+    if (!list || !list.length) break;
+    let added = 0;
+    for (const k of list) {
+      if (seen.has(k.t)) continue;
+      seen.add(k.t);
+      out.push(k);
+      added++;
+    }
+    if (!added) break;
+    const oldest = Math.min(...list.map(k => k.t));
+    if (!before && page === 0 && list.length >= perPage && out.length >= need) break;
+    if (before === null && page === 0) {
+      // первый запрос без before уже вернул самые свежие — для истории больше не листаем
+      if (out.length >= need) break;
+      // иначе продолжать нечего: без before старше не получить
+      break;
+    }
+    if (b !== null && oldest <= b - 1000 * baseSec * list.length) {
+      // защита от отсутствия прогресса
+      break;
+    }
+    b = oldest;
+    if (list.length < Math.min(perPage, 100)) break;
+  }
+  out.sort((a, b2) => a.t - b2.t);
+  return out;
+}
+
+async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, before }) {
+  const streams = [];
+  const used = {};
+  const errors = [];
+  const jobs = [];
+  for (const src of sources) {
+    const ad = adapters[src];
+    if (!ad) continue;
+    for (const market of markets) {
+      const native = ad.native[market] || [];
+      const baseSec = pickBaseInterval(native, intervalSec);
+      if (!baseSec) continue; // биржа не поддерживает такой ТФ
+      jobs.push({ src, market, ad, baseSec });
+    }
+  }
+  const results = await Promise.allSettled(jobs.map(async ({ src, market, ad, baseSec }) => {
+    const need = Math.min(Math.ceil(limit * intervalSec / baseSec) + 4, 4000);
+    const base = await fetchBaseCandles(ad, symbol, market, baseSec, need, before);
+    if (!base.length) throw new Error('empty klines');
+    const rolled = rollupCandles(base, intervalSec);
+    return { src, market, candles: rolled };
+  }));
+  results.forEach((r, i) => {
+    const { src, market } = jobs[i];
+    if (r.status === 'fulfilled') {
+      streams.push(r.value.candles);
+      used[src] = used[src] || {};
+      used[src][market] = r.value.candles.length;
+    } else {
+      errors.push({ src, market, error: String(r.reason?.message || r.reason) });
+    }
+  });
+  let candles = mergeCandleStreams(streams);
+  if (candles.length > limit) candles = candles.slice(-limit);
+  return { candles, sources: used, errors };
+}
+
+async function getKlines(params) {
+  const { symbol, interval, sources, markets, limit = 500, before = null } = params;
+  const sec = INTERVALS.find(i => i.id === interval)?.sec;
+  if (!sec) throw badRequest('неизвестный таймфрейм');
+  if (!symbol) throw badRequest('не указан символ');
+
+  const cacheKey = `${symbol}|${interval}|${sources.join(',')}|${markets.join(',')}|${limit}|${before}`;
+  const ttlKind = before ? 'history' : 'latest';
+
+  if (mode === 'demo') {
+    const hit = klineCache.get('demo:' + cacheKey);
+    if (hit) return hit;
+    const now = Date.now();
+    // в режиме before генерируем окно, заканчивающееся строго до запрошенной свечи
+    const genRef = before ? before - sec * 1000 : now;
+    const need = Math.min(limit + 5, 800);
+    const streams = [];
+    const used = {};
+    const per = demo.klines(symbol, sec, need, genRef);
+    for (const src of sources) {
+      if (!per[src]) continue;
+      for (const market of markets) {
+        const arr = per[src][market];
+        if (arr && arr.length) {
+          streams.push(arr);
+          used[src] = used[src] || {};
+          used[src][market] = arr.length;
+        }
+      }
+    }
+    let candles = mergeCandleStreams(streams);
+    if (before) candles = candles.filter(k => k.t < before);
+    if (candles.length > limit) candles = candles.slice(-limit);
+    const payload = { mode, symbol, interval, candles, sources: used, errors: [] };
+    klineCache.set('demo:' + cacheKey, payload);
+    return payload;
+  }
+
+  const hit = klineCache.get('live:' + cacheKey);
+  if (hit) return hit;
+  const payload = await klineCache.getOrCompute('live:' + cacheKey, async () => {
+    const res = await buildLiveKlines({ symbol, intervalSec: sec, sources, markets, limit, before });
+    return { mode, symbol, interval, ...res };
+  });
+  // история кэшируется дольше
+  if (ttlKind === 'history') klineCache.set('live:' + cacheKey, payload);
+  return payload;
+}
+
+// ---------- HTTP ----------
+class BadRequest extends Error {}
+function badRequest(msg) { return new BadRequest(msg); }
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json',
+  '.woff2': 'font/woff2'
+};
+
+async function serveStatic(req, res, urlPath) {
+  let rel = decodeURIComponent(urlPath.split('?')[0]);
+  if (rel === '/') rel = '/index.html';
+  const full = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!full.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403); res.end('Forbidden'); return;
+  }
+  try {
+    const data = await fs.readFile(full);
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(full).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-cache'
+    });
+    res.end(data);
+  } catch {
+    res.writeHead(404); res.end('Not found');
+  }
+}
+
+function sendJson(res, obj, status = 200) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*'
+  });
+  res.end(body);
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const p = url.pathname;
+
+    if (p === '/api/bootstrap') {
+      return sendJson(res, {
+        mode,
+        exchanges: EXCHANGES,
+        markets: MARKETS,
+        intervals: INTERVALS,
+        now: Date.now()
+      });
+    }
+
+    if (p === '/api/tickers') {
+      const data = await getTickers();
+      return sendJson(res, data);
+    }
+
+    if (p === '/api/klines') {
+      const q = url.searchParams;
+      const payload = await getKlines({
+        symbol: q.get('symbol'),
+        interval: q.get('interval') || '5m',
+        sources: (q.get('sources') || 'binance,bybit,okx,gate,kucoin,mexc,bitget').split(',').filter(Boolean),
+        markets: (q.get('markets') || 'spot,futures').split(',').filter(Boolean),
+        limit: Math.min(Math.max(parseInt(q.get('limit') || '500', 10) || 500, 10), 800),
+        before: q.get('before') ? Number(q.get('before')) : null
+      });
+      return sendJson(res, payload);
+    }
+
+    if (p === '/api/health') {
+      return sendJson(res, { ok: true, mode });
+    }
+
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return await serveStatic(req, res, p);
+    }
+    res.writeHead(405); res.end();
+  } catch (err) {
+    if (err instanceof BadRequest) return sendJson(res, { error: err.message }, 400);
+    console.error('[err]', err);
+    sendJson(res, { error: String(err.message || err) }, 500);
+  }
+});
+
+// ---------- Запуск ----------
+await refreshMode();
+setInterval(refreshMode, 120_000).unref();
+
+server.listen(PORT, HOST, () => {
+  console.log(`Crypto Screener Pro`);
+  console.log(`  режим: ${mode === 'demo' ? 'DEMO (биржи недоступны)' : 'LIVE (реальные данные)'}`);
+  console.log(`  http://localhost:${PORT}`);
+});

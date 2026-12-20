@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crypto Screener Pro — скринер криптовалют</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🪙</text></svg>">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">◎</span>
+      <span class="brand-name">Crypto&nbsp;Screener&nbsp;<b>Pro</b></span>
+      <span id="modeBadge" class="badge badge-demo" title="Режим данных">…</span>
+    </div>
+
+    <div class="topbar-group" id="exchangeToggles" title="Биржи — данные суммируются по включённым">
+      <span class="group-label">Биржи:</span>
+    </div>
+
+    <div class="topbar-group" id="marketToggles" title="Спот и фьючерсы — объёмы суммируются">
+      <span class="group-label">Рынки:</span>
+    </div>
+
+    <div class="topbar-right">
+      <span id="updatedAgo" class="updated">—</span>
+    </div>
+  </header>
+
+  <section class="filters">
+    <div class="filter-search">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="fSearch" type="text" placeholder="Поиск монеты…  (BTC, ETH)" autocomplete="off">
+    </div>
+    <label class="filter-item">Мин. объём, $М
+      <input id="fVol" type="number" min="0" step="10" value="0">
+    </label>
+    <label class="filter-item">Мин. сделок
+      <input id="fTrades" type="number" min="0" step="1000" value="0">
+    </label>
+    <label class="filter-item">Мин. |Δ| за сутки, %
+      <input id="fChg" type="number" min="0" step="0.5" value="0">
+    </label>
+    <button id="fReset" class="btn-ghost" title="Сбросить фильтры">Сброс</button>
+
+    <div class="filter-stats">
+      <span id="statCoins">—</span>
+      <span class="sep">·</span>
+      <span id="statVol">—</span>
+      <span class="sep">·</span>
+      <span id="statTrades">—</span>
+    </div>
+  </section>
+
+  <main class="layout">
+    <!-- ============ Таблица ============ -->
+    <section class="table-card">
+      <div class="table-scroll">
+        <table id="screener">
+          <thead>
+            <tr>
+              <th class="col-rank">#</th>
+              <th class="col-sym sortable" data-sort="symbol">Символ <span class="arr"></span></th>
+              <th class="col-price sortable" data-sort="price">Цена <span class="arr"></span></th>
+              <th class="col-chg sortable" data-sort="change" title="Сортировка по модулю пройденного процента — не важно плюс или минус">Δ24ч, % <span class="arr"></span></th>
+              <th class="col-vol sortable active" data-sort="volume">Объём 24ч <span class="arr">▼</span></th>
+              <th class="col-tr sortable" data-sort="trades">Сделки 24ч <span class="arr"></span></th>
+              <th class="col-src" title="Сколько источников (биржа × рынок) входят в сумму">Источники</th>
+            </tr>
+          </thead>
+          <tbody id="tbody">
+            <tr><td colspan="7" class="empty">Загрузка данных…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ График ============ -->
+    <section class="chart-card">
+      <div class="chart-head">
+        <div class="chart-coin">
+          <span id="chSymbol" class="ch-symbol">—</span>
+          <span id="chPrice" class="ch-price">—</span>
+          <span id="chChange" class="ch-change">—</span>
+        </div>
+        <div id="chSources" class="ch-sources" title="Участвующие источники">—</div>
+      </div>
+
+      <div class="tf-row" id="tfRow" title="Таймфрейм графика"></div>
+
+      <div class="tools-row">
+        <div class="tools" id="drawTools">
+          <button class="tool active" data-tool="cursor" title="Курсор — отменить рисование">➤</button>
+          <button class="tool" data-tool="segment" title="Линия тренда (2 точки)">／</button>
+          <button class="tool" data-tool="rayLine" title="Луч (2 точки)">➚</button>
+          <button class="tool tool-tp" data-tool="priceLine" title="Уровень TP — горизонтальная линия с ценой">─</button>
+          <button class="tool tool-tp" data-tool="simpleTag" title="Метка TP — пунктир с подписью">🏷</button>
+          <button class="tool" data-tool="fibonacciLine" title="Фибоначчи (2 точки)">斐</button>
+          <button class="tool" data-tool="rect" title="Прямоугольник (2 точки)">▭</button>
+          <span class="tool-sep"></span>
+          <button class="tool tool-act" id="toolUndo" title="Удалить последнюю фигуру">↶</button>
+          <button class="tool tool-act" id="toolClear" title="Очистить все рисунки">🗑</button>
+          <span class="tool-sep"></span>
+          <button class="tool tool-ind active" data-ind="VOL" title="Объём торгов">VOL</button>
+          <button class="tool tool-ind active" data-ind="Trades" title="Количество сделок"> Deals</button>
+        </div>
+        <div class="tools-hint" id="toolsHint">Кликните монету в таблице</div>
+      </div>
+
+      <div id="chart" class="chart-area"></div>
+
+      <div class="chart-hud" id="chartHud">
+        <span class="hud-sym">—</span>
+        <span>O <b class="hud-o">—</b></span>
+        <span>H <b class="hud-h">—</b></span>
+        <span>L <b class="hud-l">—</b></span>
+        <span>C <b class="hud-c">—</b></span>
+        <span class="hud-vol">Объём <b class="hud-v">—</b></span>
+        <span class="hud-tr">Сделок <b class="hud-t">—</b></span>
+        <span class="hud-time hud-time-val">—</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    Данные: Binance · Bybit · OKX · Gate.io · KuCoin · MEXC · Bitget — спот и USDT-фьючерсы суммируются по включённым источникам.
+    Рисунки (лучи, линии, TP) сохраняются в браузере для каждой монеты.
+  </footer>
+
+  <script src="/vendor/klinecharts.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
