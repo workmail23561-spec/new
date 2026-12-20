@@ -2,17 +2,17 @@
 title Остановка Crypto Screener Pro
 cd /d "%~dp0"
 
-if exist server.pid goto KILLPID
-goto KILLPORT
+set "KILLED="
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr /c:":3000 " ^| findstr /c:"LISTENING"') do (
+  taskkill /f /pid %%a >nul 2>&1
+  set "KILLED=1"
+)
 
-:KILLPID
-powershell -NoProfile -Command "Stop-Process -Id (Get-Content server.pid -ErrorAction SilentlyContinue) -Force -ErrorAction SilentlyContinue" >nul 2>&1
-del server.pid >nul 2>&1
-goto DONE
+if exist server.pid del server.pid >nul 2>&1
 
-:KILLPORT
-powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }" >nul 2>&1
-
-:DONE
-echo Crypto Screener Pro остановлен.
+if defined KILLED (
+  echo Crypto Screener Pro остановлен.
+) else (
+  echo Сервер не запущен.
+)
 timeout /t 2 >nul

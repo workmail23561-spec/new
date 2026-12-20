@@ -1,38 +1,34 @@
 @echo off
 title Crypto Screener Pro
 cd /d "%~dp0"
+set "HOST=127.0.0.1"
 
-if exist server.pid goto CHECKPID
-goto START_SERVER
+rem Сервер уже запущен? (порт 3000 слушается)
+netstat -an | findstr /c:":3000 " | findstr /c:"LISTENING" >nul 2>&1
+if not errorlevel 1 goto OPEN_APP
 
-:CHECKPID
-powershell -NoProfile -Command "if (Get-Process -Id (Get-Content server.pid -ErrorAction SilentlyContinue) -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >nul 2>&1
-if not errorlevel 1 goto WAIT_PORT
-del server.pid >nul 2>&1
-
-:START_SERVER
 where node >nul 2>nul
 if errorlevel 1 goto NO_NODE
+
 echo Запуск сервера Crypto Screener Pro...
-powershell -NoProfile -Command "$p = Start-Process node -ArgumentList 'server.js' -WindowStyle Hidden -PassThru; $p.Id | Out-File -Encoding ascii server.pid"
+where wscript >nul 2>nul
+if errorlevel 1 goto START_VISIBLE
+wscript "server-hidden.vbs"
 goto WAIT_PORT
 
-:NO_NODE
-echo.
-echo  [!] Node.js не найден на компьютере.
-echo.
-echo  1. Скачайте Node.js LTS: https://nodejs.org
-echo  2. Установите (кнопки Далее, Далее, Готово)
-echo  3. Запустите этот файл снова.
-echo.
-pause
-exit /b 1
+:START_VISIBLE
+start "Crypto Screener server" node server.js
 
 :WAIT_PORT
 echo Ожидание готовности сервера...
-powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 40;$i++){ try { $t = New-Object Net.Sockets.TcpClient; $t.Connect('127.0.0.1',3000); $t.Close(); $ok=$true; break } catch { Start-Sleep -Milliseconds 400 } }; if (-not $ok) { exit 1 }"
-if errorlevel 1 goto FAIL
-goto OPEN_APP
+set /a TRY=0
+:WAIT_LOOP
+timeout /t 1 /nobreak >nul
+netstat -an | findstr /c:":3000 " | findstr /c:"LISTENING" >nul 2>&1
+if not errorlevel 1 goto OPEN_APP
+set /a TRY+=1
+if %TRY% LSS 20 goto WAIT_LOOP
+goto FAIL
 
 :OPEN_APP
 set "URL=http://localhost:3000"
@@ -70,9 +66,21 @@ goto END
 start "" "%LocalAppData%\Google\Chrome\Application\chrome.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
+:NO_NODE
+echo.
+echo  [!] Node.js не найден на компьютере.
+echo.
+echo  1. Скачайте Node.js LTS: https://nodejs.org
+echo  2. Установите (кнопки Далее, Далее, Готово)
+echo  3. Запустите этот файл снова.
+echo.
+pause
+exit /b 1
+
 :FAIL
 echo.
-echo  [!] Сервер не поднялся за 16 секунд.
+echo  [!] Сервер не поднялся за 20 секунд.
+echo      Возможно, порт 3000 занят другим приложением.
 echo.
 pause
 exit /b 1
