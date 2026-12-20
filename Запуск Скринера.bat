@@ -1,9 +1,7 @@
 @echo off
-chcp 65001 >nul
 title Crypto Screener Pro
 cd /d "%~dp0"
 
-rem ===== –£–∂–µ –∑–∞–ø—É—â–µ–Ω? =====
 if exist server.pid goto CHECKPID
 goto START_SERVER
 
@@ -15,29 +13,30 @@ del server.pid >nul 2>&1
 :START_SERVER
 where node >nul 2>nul
 if errorlevel 1 goto NO_NODE
-echo –ó–∞–ø—É—Å–∫ —Å–µ—Ä–≤–µ—Ä–∞ Crypto Screener Pro...
+echo á†Ø„·™ ·•‡¢•‡† Crypto Screener Pro...
 powershell -NoProfile -Command "$p = Start-Process node -ArgumentList 'server.js' -WindowStyle Hidden -PassThru; $p.Id | Out-File -Encoding ascii server.pid"
 goto WAIT_PORT
 
 :NO_NODE
 echo.
-echo  [!] Node.js –Ω–µ –Ω–∞–π–¥–µ–Ω –Ω–∞ –∫–æ–º–ø—å—é—Ç–µ—Ä–µ.
+echo  [!] Node.js ≠• ≠†©§•≠ ≠† ™Æ¨ØÏÓ‚•‡•.
 echo.
-echo  1. –°–∫–∞—á–∞–π—Ç–µ Node.js LTS:  https://nodejs.org
-echo  2. –£—Å—Ç–∞–Ω–æ–≤–∏—Ç–µ (–ø—Ä–æ—Å—Ç–æ "–î–∞–ª–µ–µ")
-echo  3. –ó–∞–ø—É—Å—Ç–∏—Ç–µ —ç—Ç–æ—Ç —Ñ–∞–π–ª —Å–Ω–æ–≤–∞
+echo  1. ë™†Á†©‚• Node.js LTS: https://nodejs.org
+echo  2. ì·‚†≠Æ¢®‚• (™≠ÆØ™® Ñ†´••, Ñ†´••, ÉÆ‚Æ¢Æ)
+echo  3. á†Ø„·‚®‚• Ì‚Æ‚ ‰†©´ ·≠Æ¢†.
 echo.
 pause
 exit /b 1
 
 :WAIT_PORT
-echo –û–∂–∏–¥–∞–Ω–∏–µ –≥–æ—Ç–æ–≤–Ω–æ—Å—Ç–∏...
+echo é¶®§†≠®• £Æ‚Æ¢≠Æ·‚® ·•‡¢•‡†...
 powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 40;$i++){ try { $t = New-Object Net.Sockets.TcpClient; $t.Connect('127.0.0.1',3000); $t.Close(); $ok=$true; break } catch { Start-Sleep -Milliseconds 400 } }; if (-not $ok) { exit 1 }"
 if errorlevel 1 goto FAIL
 goto OPEN_APP
 
 :OPEN_APP
 set "URL=http://localhost:3000"
+set "DATA=%LOCALAPPDATA%\CryptoScreenerPro"
 if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" goto EDGE_X86
 if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" goto EDGE_64
 if exist "%LocalAppData%\Microsoft\Edge\Application\msedge.exe" goto EDGE_LOCAL
@@ -48,32 +47,32 @@ start "" "%URL%"
 goto END
 
 :EDGE_X86
-start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=%URL% --window-size=1500,950
+start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
 :EDGE_64
-start "" "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" --app=%URL% --window-size=1500,950
+start "" "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
 :EDGE_LOCAL
-start "" "%LocalAppData%\Microsoft\Edge\Application\msedge.exe" --app=%URL% --window-size=1500,950
+start "" "%LocalAppData%\Microsoft\Edge\Application\msedge.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
 :CHROME_64
-start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" --app=%URL% --window-size=1500,950
+start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
 :CHROME_X86
-start "" "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" --app=%URL% --window-size=1500,950
+start "" "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
 :CHROME_LOCAL
-start "" "%LocalAppData%\Google\Chrome\Application\chrome.exe" --app=%URL% --window-size=1500,950
+start "" "%LocalAppData%\Google\Chrome\Application\chrome.exe" --app=%URL% --user-data-dir="%DATA%" --window-size=1500,950
 goto END
 
 :FAIL
 echo.
-echo  [!] –°–µ—Ä–≤–µ—Ä –Ω–µ –ø–æ–¥–Ω—è–ª—Å—è –∑–∞ 16 —Å–µ–∫—É–Ω–¥. –ü—Ä–æ–≤–µ—Ä—å—Ç–µ, –Ω–µ—Ç –ª–∏ –æ—à–∏–±–æ–∫ –≤—ã—à–µ.
+echo  [!] ë•‡¢•‡ ≠• ØÆ§≠Ô´·Ô ß† 16 ·•™„≠§.
 echo.
 pause
 exit /b 1
