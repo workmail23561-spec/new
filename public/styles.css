@@ -406,3 +406,14 @@ body {
 @keyframes flashDown { 0% { background: rgba(246, 70, 93, .38); } 100% { background: transparent; } }
 .price-cell.flash-up { animation: flashUp .9s ease-out; border-radius: 4px; }
 .price-cell.flash-down { animation: flashDown .9s ease-out; border-radius: 4px; }
+
+/* Версия в шапке — для проверки, что запущена актуальная сборка */
+.ver {
+  color: var(--text3);
+  font-size: 11px;
+  font-family: var(--mono);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 7px;
+  letter-spacing: .04em;
+}

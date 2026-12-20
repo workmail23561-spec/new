@@ -3,9 +3,13 @@ title Crypto Screener Pro
 cd /d "%~dp0"
 set "HOST=127.0.0.1"
 
-rem Сервер уже запущен? (порт 3000 слушается)
-netstat -an | findstr /c:":3000 " | findstr /c:"LISTENING" >nul 2>&1
-if not errorlevel 1 goto OPEN_APP
+rem Port busy? Stop the old server first, otherwise the OLD app would open
+netstat -ano | findstr ":3000" | findstr "LISTENING" >nul 2>&1
+if errorlevel 1 goto NOT_BUSY
+echo Stopping previous server on port 3000...
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":3000" ^| findstr "LISTENING"') do taskkill /f /pid %%P >nul 2>&1
+timeout /t 1 /nobreak >nul
+:NOT_BUSY
 
 where node >nul 2>nul
 if errorlevel 1 goto NO_NODE

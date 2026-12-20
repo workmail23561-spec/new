@@ -7,10 +7,13 @@
 
 ## 📥 Где скачать
 
-**Репозиторий:** https://github.com/workmail23561-spec/new (ветка `arena/21145f4a-new`)
+**Репозиторий:** https://github.com/workmail23561-spec/crypto-screener-pro
 
-- ZIP-архив: https://github.com/workmail23561-spec/new/archive/refs/heads/arena/21145f4a-new.zip
-- или `git clone -b arena/21145f4a-new https://github.com/workmail23561-spec/new.git`
+- Релиз (рекомендуется): https://github.com/workmail23561-spec/crypto-screener-pro/releases/tag/v1.2.0 → «Source code (zip)»
+- ZIP-архив: https://github.com/workmail23561-spec/crypto-screener-pro/archive/refs/heads/main.zip
+- или `git clone https://github.com/workmail23561-spec/crypto-screener-pro.git`
+
+В шапке интерфейса отображается версия — актуальная: **v1.2.0**.
 
 ## 🚀 Как запустить (3 способа)
 
