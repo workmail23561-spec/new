@@ -45,6 +45,7 @@
       <input id="fChg" type="number" min="0" step="0.5" value="0">
     </label>
     <button id="fReset" class="btn-ghost" title="Сбросить фильтры">Сброс</button>
+    <button id="volScanBtn" class="btn-ghost" title="Монеты, у которых объём за 24ч заметно выше предыдущих 24ч">📈 Объём</button>
 
     <div class="filter-stats">
       <span id="statCoins">—</span>
@@ -111,6 +112,7 @@
           <button class="tool tool-tp" data-tool="simpleTag" title="Метка TP — пунктир с подписью">🏷</button>
           <button class="tool" data-tool="fibonacciLine" title="Фибоначчи (2 точки)">斐</button>
           <button class="tool" data-tool="rect" title="Прямоугольник (2 точки)">▭</button>
+          <button class="tool" data-tool="csRuler" title="Линейка — замер %, цены и времени между2 точками (R)">📏</button>
           <span class="tool-sep"></span>
           <button class="tool tool-act" id="toolUndo" title="Удалить последнюю фигуру">↶</button>
           <button class="tool tool-act" id="toolClear" title="Очистить все рисунки">🗑</button>
@@ -118,6 +120,7 @@
           <button class="tool tool-ind active" data-ind="VOL" title="Объём торгов">VOL</button>
           <button class="tool tool-ind active" data-ind="Trades" title="Количество сделок"> Deals</button>
           <button class="tool tool-ind active" id="toolLevels" title="Чёткие уровни S/R на графике — включить/выключить отображение">⌗ Уровни</button>
+          <button class="tool tool-ind" id="hkHelpBtn" title="Горячие клавиши (?)">⌨</button>
         </div>
         <div class="tools-hint" id="toolsHint">Кликните монету в таблице</div>
       </div>
@@ -181,6 +184,33 @@
     Данные: Binance · Bybit · OKX · Gate.io · KuCoin · MEXC · Bitget — спот и USDT-фьючерсы суммируются по включённым источникам.
     Рисунки (лучи, линии, TP) сохраняются в браузере для каждой монеты.
   </footer>
+
+  <!-- Объёмный скан -->
+  <div id="volPanel" class="side-panel hidden">
+    <div class="side-head">
+      <b>📈 Крупный объём: 24ч против предыдущих 24ч</b>
+      <button class="tb" id="volClose" title="Закрыть">✕</button>
+    </div>
+    <div id="volList" class="side-list">Скан объёма…</div>
+  </div>
+
+  <!-- Горячие клавиши -->
+  <div id="hkHelp" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head"><b>⌨ Горячие клавиши</b><button class="tb" id="hkClose" title="Закрыть">✕</button></div>
+      <div class="hk-grid">
+        <span><kbd>←</kbd><kbd>→</kbd></span><span>предыдущая / следующая монета</span>
+        <span><kbd>1</kbd>…<kbd>9</kbd><kbd>0</kbd></span><span>таймфрейм по порядку</span>
+        <span><kbd>−</kbd><kbd>+</kbd></span><span>таймфрейм назад / вперёд</span>
+        <span><kbd>R</kbd></span><span>линейка (замер)</span>
+        <span><kbd>L</kbd></span><span>линия</span>
+        <span><kbd>T</kbd></span><span>TP-уровень</span>
+        <span><kbd>U</kbd></span><span>вкл / выкл уровни</span>
+        <span><kbd>Esc</kbd></span><span>отмена рисования / закрыть</span>
+        <span><kbd>?</kbd></span><span>эта справка</span>
+      </div>
+    </div>
+  </div>
 
   <script src="/vendor/klinecharts.min.js"></script>
   <script src="/app.js"></script>

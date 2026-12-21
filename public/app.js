@@ -83,7 +83,9 @@ const enabledMkList = () => state.markets.filter(m => state.enabledMk.has(m.id))
 /** Источники графика: выбранная биржа либо сумма включённых */
 function chartSrcList() {
   if (state.chartSrc && state.chartSrc !== 'all') return [state.chartSrc];
-  return enabledExList();
+  const list = enabledExList();
+  if (state.metaReady && !list.includes('metastock')) list.push('metastock');
+  return list;
 }
 
 async function fetchKlines(symbol, intervalId, limit, before) {
@@ -403,6 +405,19 @@ function buildToggles() {
   }
 }
 
+/** Смена ТФ графика (клик по кнопке и горячие клавиши — общий путь) */
+function applyTf(ivId) {
+  const iv = state.intervals.find(i => i.id === ivId);
+  if (!iv || iv.id === state.interval) return;
+  state.interval = iv.id;
+  el.tfRow.querySelectorAll('.tf-btn').forEach(x => x.classList.toggle('active', x.dataset.iv === iv.id));
+  syncLvTf(); // вкладка «Уровни» всегда следует за открытым ТФ графика
+  if (chart) {
+    chart.setPeriod(secToPeriod(iv.sec));
+    setHint(`ТФ ${iv.id} — рисуйте лучи, линии и TP уровни`);
+  }
+}
+
 function buildTfRow() {
   el.tfRow.innerHTML = '';
   for (const iv of state.intervals) {
@@ -411,15 +426,7 @@ function buildTfRow() {
     b.textContent = iv.id;
     b.dataset.iv = iv.id;
     b.title = `Таймфрейм ${iv.id}`;
-    b.onclick = () => {
-      state.interval = iv.id;
-      el.tfRow.querySelectorAll('.tf-btn').forEach(x => x.classList.toggle('active', x.dataset.iv === iv.id));
-      syncLvTf(); // вкладка «Уровни» всегда следует за открытым ТФ графика
-      if (chart) {
-        chart.setPeriod(secToPeriod(iv.sec));
-        setHint(`ТФ ${iv.id} — рисуйте лучи, линии и TP уровни`);
-      }
-    };
+    b.onclick = () => applyTf(iv.id);
     el.tfRow.appendChild(b);
   }
 }
@@ -431,6 +438,8 @@ let activeTool = 'cursor';
 let crosshairActive = false;   // курсор над графиком — HUD не трогаем живыми тиками
 let liveHeaderPrice = null;    // последняя живая цена в шапке (для смены цвета)
 let lastTickAt = 0;            // когда последний раз обновлялась цена в шапке по тику
+let barPush = null;            // callback klinecharts для живой последней свечи
+let lastBar = null;            // последняя известная свеча открытого графика
 const DRAW_KEY = 'cs_pro_drawings_v1';
 let drawings = {};
 try { drawings = JSON.parse(localStorage.getItem(DRAW_KEY) || '{}'); } catch { drawings = {}; }
@@ -446,6 +455,8 @@ function saveDrawings(sym = state.selected) {
     if (pts.some(p => p.timestamp == null || p.value == null)) continue;
     // уровни (авторисунок) не сохраняем как пользовательские рисунки
     if (o.extendData && typeof o.extendData === 'object' && o.extendData.isLevel) continue;
+    // линейка — временный инструмент замера, не сохраняем
+    if (o.name === 'csRuler') continue;
     out.push({
       name: o.name,
       points: pts.map(p => ({ timestamp: p.timestamp, value: p.value })),
@@ -483,6 +494,7 @@ function toolStyles(name) {
     case 'rayLine': return { line: { color: '#5b8cff', size: 1.6 }, point: { color: '#5b8cff', borderColor: '#fff' } };
     case 'fibonacciLine': return { line: { color: '#a78bfa', size: 1.3 }, text: { color: '#c4b5fd' } };
     case 'rect': return { rect: { color: 'rgba(41,98,255,.12)', borderSize: 1 }, polygon: { color: 'rgba(41,98,255,.12)', borderColor: '#5b8cff' } };
+    case 'csRuler': return { line: { color: '#f0b90b', style: 'dashed', size: 1.5 }, point: { color: '#f0b90b', borderColor: '#fff' } };
     default: return {};
   }
 }
@@ -497,6 +509,60 @@ function cancelDrawing() {
 let dataHint = false; // показана ли сейчас ошибка загрузки данных (снимается, когда данные пошли)
 function setHint(text) { el.toolsHint.textContent = text; }
 
+/** Линейка: инструмент замера — %, цена и время между двумя точками */
+let rulerRegistered = false;
+function registerRuler() {
+  if (rulerRegistered || !kc || !kc.registerOverlay) return;
+  rulerRegistered = true;
+  kc.registerOverlay({
+    name: 'csRuler',
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates, overlay }) => {
+      if (!coordinates || coordinates.length < 2) return [];
+      const [a, b] = coordinates;
+      const pts = (overlay && overlay.points) || [];
+      const figs = [{
+        type: 'line',
+        attrs: { coordinates: [a, b] },
+        styles: { color: '#f0b90b', style: 'dashed', size: 1.5 }
+      }];
+      const v0 = pts[0] && pts[0].value;
+      const v1 = pts[1] && pts[1].value;
+      if (Number.isFinite(v0) && Number.isFinite(v1) && v0 !== 0) {
+        const pct = (v1 - v0) / v0 * 100;
+        const d = v1 - v0;
+        const t0 = pts[0].timestamp, t1 = pts[1].timestamp;
+        let span = '';
+        if (t0 && t1) {
+          const mins = Math.round(Math.abs(t1 - t0) / 60000);
+          span = mins >= 60
+            ? ` · ${Math.floor(mins / 60)}ч${mins % 60 ? ' ' + (mins % 60) + 'м' : ''}`
+            : ` · ${mins}м`;
+        }
+        const ad = Math.abs(v1);
+        const dp = ad < 1 ? 4 : ad < 100 ? 3 : 2;
+        const text = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}% · ${d >= 0 ? '+' : ''}${d.toFixed(dp)}${span}`;
+        figs.push({
+          type: 'text',
+          attrs: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 10, text, align: 'center', baseline: 'bottom' },
+          styles: {
+            color: pct >= 0 ? '#2ebd85' : '#f6465d',
+            size: 12,
+            backgroundColor: 'rgba(15,18,24,.92)',
+            paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2,
+            borderRadius: 3
+          },
+          ignoreEvent: true
+        });
+      }
+      return figs;
+    }
+  });
+}
+
 function initChart() {
   // Индикатор «Сделки» — столбиками из поля tr
   kc.registerIndicator({
@@ -507,6 +573,7 @@ function initChart() {
     figures: [{ key: 'trades', title: 'Сделки: ', type: 'bar' }],
     calc: list => list.map(d => ({ trades: Number(d.tr) || 0 }))
   });
+  registerRuler();
 
   // klinecharts v10: init принимает id БЕЗ '#' либо DOM-элемент
   const chartEl = document.getElementById('chart');
@@ -688,7 +755,7 @@ function makeLoader() {
     },
     subscribeBar({ callback }) {
       if (poll) clearInterval(poll);
-      let lastBar = null;
+      barPush = callback;
       const tickOnce = async () => {
         if (!state.selected) return;
         try {
@@ -726,7 +793,7 @@ function makeLoader() {
           if (bar) {
             if (tk) updateLiveHeader(tk);
             if (!crosshairActive) renderHud(bar);
-            if (dataHint) { setHint(''); dataHint = false; } // данные идут — ошибку загрузки убираем
+            if (dataHint) { setHint(''); dataHint = false; }
           }
         } catch {}
       };
@@ -742,6 +809,7 @@ function makeLoader() {
 function reloadChart() {
   if (!chart || !state.selected) return;
   chart.setPeriod(secToPeriod(state.intervals.find(i => i.id === state.interval)?.sec || 300));
+  openTickStream(); // источник графика мог смениться — переподключить мгновенный поток
 }
 
 // ---------- Чёткие уровни на графике ----------
@@ -798,6 +866,7 @@ function selectSymbol(sym) {
   state.selected = sym;
   liveHeaderPrice = null; // новая монета — цвет цены считаем заново
   lastTickAt = 0;
+  lastBar = null;         // свеча предыдущей монеты не должна «дотягивать» в новую
   renderTable();
   updateChartHeader();
   const price = lastKnownPrice();
@@ -807,6 +876,7 @@ function selectSymbol(sym) {
   restoreDrawings(sym);
   drawLevels(); // уровни новой монеты (после очистки старых)
   setHint('Рисуйте:／ линия · ➚ луч · ─ TP · 🏷 метка TP ·斐 Фибо');
+  openTickStream(); // мгновенный поток цены новой монеты
 }
 
 /** Живая цена монеты в шапке графика — по тику каждые ~1.5с */
@@ -823,6 +893,62 @@ function updateLiveHeader(tk) {
     el.chChange.textContent = fmtPct(tk.change);
     el.chChange.className = 'ch-change ' + (tk.change >= 0 ? 'up' : 'down');
   }
+}
+
+/** Обновление последней свечи + шапка + HUD по живой цене (общее для поллинга и SSE) */
+function applyLivePrice(tk) {
+  if (!tk || !Number.isFinite(tk.price)) return;
+  updateLiveHeader(tk);
+  if (lastBar && barPush) {
+    lastBar = {
+      ...lastBar,
+      close: tk.price,
+      high: Math.max(lastBar.high, tk.price),
+      low: Math.min(lastBar.low, tk.price)
+    };
+    try { barPush(lastBar); } catch {}
+    if (!crosshairActive) renderHud(lastBar);
+    if (dataHint) { setHint(''); dataHint = false; }
+  }
+}
+
+// ================= Мгновенный поток цены (SSE) =================
+// EventSource: каждое обновление сервера (сделка WebSocket в live / тик в demo)
+// падает в открытый график сразу, без ожидания интервала поллинга.
+let sse = null, ssePending = null, sseTimer = null, sseLastRender = 0;
+
+function openTickStream() {
+  if (typeof EventSource === 'undefined') return;
+  if (sse) { try { sse.close(); } catch {} sse = null; }
+  if (!state.selected || !chart) return;
+  const p = new URLSearchParams({
+    symbol: state.selected,
+    sources: chartSrcList().join(','),
+    markets: enabledMkList().join(',')
+  });
+  try {
+    sse = new EventSource('/api/stream?' + p.toString());
+    sse.onmessage = ev => {
+      try { onStreamTick(JSON.parse(ev.data)); } catch {}
+    };
+  } catch { sse = null; }
+}
+
+function onStreamTick(tk) {
+  if (!tk || !Number.isFinite(tk.price) || !state.selected) return;
+  updateLiveHeader(tk); // шапка — сразу (дешёвый DOM)
+  ssePending = tk;
+  const now = Date.now();
+  if (now - sseLastRender >= 150) flushStreamTick();
+  else if (!sseTimer) sseTimer = setTimeout(flushStreamTick, 150 - (now - sseLastRender));
+}
+
+function flushStreamTick() {
+  sseTimer = null;
+  sseLastRender = Date.now();
+  const tk = ssePending;
+  ssePending = null;
+  if (tk) applyLivePrice(tk);
 }
 
 function updateChartHeader() {
@@ -925,7 +1051,8 @@ el.drawTools.addEventListener('click', e => {
     priceLine: 'TP-уровень: кликните по цене на графике',
     simpleTag: 'Метка TP: кликните по цене на графике',
     fibonacciLine: 'Фибоначчи: 2 точки (свинг вверх/вниз)',
-    rect: 'Прямоугольник: 2 противоположные углы'
+    rect: 'Прямоугольник: 2 противоположные углы',
+    csRuler: 'Линейка: 2 точки — %, цена и время между ними'
   };
   setHint(hints[tool] || 'Рисуйте на графике');
 });
@@ -1009,6 +1136,8 @@ async function initMetaSettings() {
       });
       const j = await r.json();
       current = j.metastockDir || '';
+      state.metaReady = !!j.metastockReady;
+      buildChartSrc(); // появилась/пропала опция «График: MetaStock»
       paint();
       await refreshTickers();
       reloadChart();
@@ -1028,7 +1157,8 @@ function buildChartSrc() {
   const sel = el.chSrc;
   if (!sel) return;
   sel.innerHTML = '<option value="all">График: все биржи</option>' +
-    state.exchanges.map(e => `<option value="${e.id}">График: ${e.name}</option>`).join('');
+    state.exchanges.map(e => `<option value="${e.id}">График: ${e.name}</option>`).join('') +
+    (state.metaReady ? '<option value="metastock">График: MetaStock (локально)</option>' : '');
   sel.value = state.chartSrc;
   sel.onchange = () => {
     state.chartSrc = sel.value;
@@ -1153,6 +1283,7 @@ async function boot() {
     state.exchanges = cfg.exchanges;
     state.markets = cfg.markets;
     state.intervals = cfg.intervals;
+    state.metaReady = !!cfg.metastockReady;
     renderModeBadge();
     buildToggles();
     buildTfRow();
@@ -1191,10 +1322,113 @@ async function boot() {
   window.addEventListener('beforeunload', () => saveDrawings());
 }
 
+// ================= Горячие клавиши =================
+function stepSymbol(dir) {
+  const list = state.filtered || [];
+  if (!list.length || !state.selected) return;
+  const i = list.findIndex(r => r.symbol === state.selected);
+  const next = list[(i + dir + list.length) % list.length];
+  if (next && next.symbol !== state.selected) {
+    selectSymbol(next.symbol);
+    const row = el.tbody.querySelector(`tr[data-sym="${next.symbol}"]`);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function cycleTf(dir) {
+  const ids = state.intervals.map(i => i.id);
+  const i = ids.indexOf(state.interval);
+  const next = ids[(i + dir + ids.length) % ids.length];
+  if (next) applyTf(next);
+}
+
+function activateTool(tool) {
+  const btn = el.drawTools.querySelector(`[data-tool="${tool}"]`);
+  if (btn) btn.click();
+}
+
+function toggleHotkeysHelp() {
+  const m = document.getElementById('hkHelp');
+  if (m) m.classList.toggle('hidden');
+}
+
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  // справка
+  if (e.key === '?' || e.code === 'Slash') { e.preventDefault(); toggleHotkeysHelp(); return; }
+  const help = document.getElementById('hkHelp');
+  const helpOpen = help && !help.classList.contains('hidden');
+  if (e.code === 'Escape') {
+    if (helpOpen) help.classList.add('hidden');
+    else cancelDrawing();
+    return;
+  }
+  if (helpOpen) return;
+  // монеты
+  if (e.code === 'ArrowLeft') { e.preventDefault(); stepSymbol(-1); return; }
+  if (e.code === 'ArrowRight') { e.preventDefault(); stepSymbol(1); return; }
+  // таймфреймы
+  if (/^Digit[0-9]$/.test(e.code)) {
+    const idx = e.code === 'Digit0' ? 9 : Number(e.code.slice(5)) - 1;
+    const iv = state.intervals[idx];
+    if (iv) applyTf(iv.id);
+    return;
+  }
+  if (e.code === 'Minus' || e.code === 'NumpadSubtract') { cycleTf(-1); return; }
+  if (e.code === 'Equal' || e.code === 'NumpadAdd') { cycleTf(1); return; }
+  // инструменты и уровни
+  if (e.code === 'KeyR') { activateTool('csRuler'); return; }
+  if (e.code === 'KeyL') { activateTool('segment'); return; }
+  if (e.code === 'KeyT') { activateTool('priceLine'); return; }
+  if (e.code === 'KeyU') {
+    const b = document.getElementById('toolLevels');
+    if (b) b.click();
+    return;
+  }
+});
+
+// ================= Объёмный скан (крупный объём) =================
+async function openVolScan() {
+  const panel = document.getElementById('volPanel');
+  const list = document.getElementById('volList');
+  if (!panel || !list) return;
+  panel.classList.remove('hidden');
+  list.textContent = 'Скан объёма… (часовые свечи: 24ч против предыдущих 24ч)';
+  try {
+    const j = await api('/api/vols?top=40');
+    const items = (j && j.items) || [];
+    if (!items.length) {
+      list.innerHTML = '<div class="vol-empty">Всплесков не найдено — объём ровный</div>';
+      return;
+    }
+    list.innerHTML = items.map(it => `
+      <div class="vol-row" data-sym="${it.symbol}">
+        <span class="vol-sym">${it.symbol}</span>
+        <span class="vol-ratio">×${Number(it.ratio).toFixed(2)}</span>
+        <span class="vol-vol">$${fmtVol(it.vol24)}</span>
+        <span class="vol-chg ${it.change >= 0 ? 'up' : 'down'}">${it.change != null ? fmtPct(it.change) : '—'}</span>
+      </div>`).join('');
+    list.querySelectorAll('.vol-row').forEach(r => {
+      r.onclick = () => { panel.classList.add('hidden'); selectSymbol(r.dataset.sym); };
+    });
+  } catch (e) {
+    list.textContent = 'Ошибка скана: ' + (e.message || e);
+  }
+}
+document.getElementById('volScanBtn')?.addEventListener('click', openVolScan);
+document.getElementById('volClose')?.addEventListener('click', () => document.getElementById('volPanel')?.classList.add('hidden'));
+document.getElementById('hkHelpBtn')?.addEventListener('click', toggleHotkeysHelp);
+document.getElementById('hkClose')?.addEventListener('click', () => document.getElementById('hkHelp')?.classList.add('hidden'));
+document.getElementById('hkHelp')?.addEventListener('click', e => {
+  if (e.target && e.target.id === 'hkHelp') e.currentTarget.classList.add('hidden');
+});
+
 // Отладочный хук: const/let внутри IIFE недоступны снаружи (нужен интеграционному harness)
 window.__app = {
   state, chartCache, renderTable, selectSymbol, prefetchSymbol,
-  drawLevels, loadLevels, showTab, chartSrcList, updateLiveHeader, fmtPrice
+  drawLevels, loadLevels, showTab, chartSrcList, updateLiveHeader, fmtPrice,
+  applyTf, stepSymbol, openVolScan, toggleHotkeysHelp, registerRuler
 };
 
 boot();

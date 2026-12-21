@@ -60,6 +60,7 @@ const baseCacheLatest = new TtlCache(BASE_TTL_LATEST);
 const baseCacheHistory = new TtlCache(BASE_TTL_HISTORY);
 const tickCache = new TtlCache(TICK_TTL);
 const levelsCache = new TtlCache(LEVELS_TTL);
+const volsCache = new TtlCache(60000);   // скан объёмных всплесков — раз в минуту
 function clearAllCaches() {
   tickerCache.clear();
   klineCache.clear();
@@ -69,6 +70,7 @@ function clearAllCaches() {
   baseCacheHistory.clear();
   tickCache.clear();
   levelsCache.clear();
+  volsCache.clear();
 }
 let lastGoodTickers = null; // для живого режима: переживает падения отдельных бирж
 
@@ -446,29 +448,40 @@ async function getTick({ symbol, sources, markets }) {
   const hit = tickCache.get(key);
   if (hit !== undefined) return hit;
   return tickCache.getOrCompute(key, async () => {
+    let out = null;
     if (mode === 'demo') {
       const maps = demo.tickers(Date.now());
       const srcMap = maps instanceof Map ? maps.get(symbol) : maps[symbol];
-      if (!srcMap) return null;
-      let pW = 0, w = 0, cW = 0;
-      for (const s of sources) {
-        const mk = srcMap[s];
-        if (!mk) continue;
-        for (const m of markets) {
-          const t = mk[m];
-          if (!t || !Number.isFinite(t.price)) continue;
-          const wt = Math.max(t.quoteVol || 0, 1);
-          pW += t.price * wt;
-          cW += (t.change || 0) * wt;
-          w += wt;
+      if (srcMap) {
+        let pW = 0, w = 0, cW = 0;
+        for (const s of sources) {
+          const mk = srcMap[s];
+          if (!mk) continue;
+          for (const m of markets) {
+            const t = mk[m];
+            if (!t || !Number.isFinite(t.price)) continue;
+            const wt = Math.max(t.quoteVol || 0, 1);
+            pW += t.price * wt;
+            cW += (t.change || 0) * wt;
+            w += wt;
+          }
         }
+        if (w > 0) out = { price: pW / w, change: cW / w, ts: Date.now() };
       }
-      return w > 0 ? { price: pW / w, change: cW / w, ts: Date.now() } : null;
+    } else {
+      // живой режим: одна свеча 1m у выбранных источников — дёшево и почти в реальном времени
+      const res = await buildLiveKlines({ symbol, intervalSec: 60, sources, markets, limit: 1, before: null, timeoutMs: 4000 });
+      const last = res.candles && res.candles[res.candles.length - 1];
+      if (last) out = { price: last.c, change: null, ts: Date.now() };
     }
-    // живой режим: одна свеча 1m у выбранных источников — дёшево и почти в реальном времени
-    const res = await buildLiveKlines({ symbol, intervalSec: 60, sources, markets, limit: 1, before: null, timeoutMs: 4000 });
-    const last = res.candles && res.candles[res.candles.length - 1];
-    return last ? { price: last.c, change: null, ts: Date.now() } : null;
+    // MetaStock — локальные котировки: работаем как источник тика, когда биржи молчат
+    if ((!out || !Number.isFinite(out.price)) && sources.includes('metastock')) {
+      try {
+        const c = await metaCandles(symbol, 60);
+        if (c && c.length) out = { price: c[c.length - 1].c, change: out ? out.change : null, ts: Date.now() };
+      } catch {}
+    }
+    return out;
   });
 }
 
@@ -511,15 +524,34 @@ function computeLevels(candles, priceNow) {
     const isFresh = pv.i >= freshFrom ? 1 : 0;
     if (c && pv.p - c.hi <= tol) {
       c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p; c.fresh += isFresh;
+      if (pv.i > c.lastI) c.lastI = pv.i;
     } else {
-      clusters.push({ sumP: pv.p, n: 1, q: pv.q, hi: pv.p, fresh: isFresh });
+      clusters.push({ sumP: pv.p, n: 1, q: pv.q, hi: pv.p, fresh: isFresh, lastI: pv.i });
     }
   }
-  const graded = clusters.map(c => ({ price: c.sumP / c.n, touches: c.n, fresh: c.fresh, vol: c.q }));
-  // ТОЛЬКО чёткие и качественные: ≥2 касаний, есть свежее касание,
-  // и не «вплотную» к текущей цене (зона ±0.3×ATR — там уровень не читается)
+  const graded = clusters.map(c => ({
+    price: c.sumP / c.n, touches: c.n, fresh: c.fresh, vol: c.q, lastI: c.lastI
+  }));
+  // Уровень цел: после последнего касания цена его НЕ пробила (закрытие дальше)
+  // и не «заколола» (шиль глубже 0.25×ATR) — иначе он уже не работает и не показывается
+  const intact = l => {
+    const isR = l.price >= price;
+    for (let i = l.lastI + 1; i < n; i++) {
+      const k = candles[i];
+      if (isR) {
+        if (k.c > l.price + atr * 0.05) return false; // пробит закрытием
+        if (k.h > l.price + atr * 0.25) return false; // заколот шильем
+      } else {
+        if (k.c < l.price - atr * 0.05) return false;
+        if (k.l < l.price - atr * 0.25) return false;
+      }
+    }
+    return true;
+  };
+  // ТОЛЬКО чёткие и качественные: ≥2 касаний, свежее касание, не у самой цены,
+  // и не пробитые/заколотые
   const levels = graded.filter(l =>
-    l.touches >= 2 && l.fresh >= 1 && Math.abs(l.price - price) > atr * 0.3
+    l.touches >= 2 && l.fresh >= 1 && Math.abs(l.price - price) > atr * 0.3 && intact(l)
   );
   if (levels.length < 2) return null;
 
@@ -530,6 +562,7 @@ function computeLevels(candles, priceNow) {
     l.strength = Math.round((l.touches + 2 * (l.vol / maxQ)) * 10) / 10;
     l.price = Math.round(l.price * 1e8) / 1e8;
     delete l.vol;
+    delete l.lastI;
   }
   const r = levels.filter(l => l.type === 'R').sort((a, b) => a.price - b.price); // R1 ближе к цене
   const s = levels.filter(l => l.type === 'S').sort((a, b) => b.price - a.price); // S1 ближе к цене
@@ -547,6 +580,148 @@ async function getLevels({ symbol, interval, sources, markets }) {
     const lv = computeLevels(kl.candles, null);
     if (!lv) return { symbol, interval, ok: false };
     return { symbol, interval, ok: true, ...lv };
+  });
+}
+
+// ---------- Скан крупного объёма: 24ч против предыдущих 24ч (часовые свечи) ----------
+async function volumeSpikes({ top = 40 }) {
+  const key = 'v:' + top;
+  return volsCache.getOrCompute(key, async () => {
+    const tk = await getTickers();
+    const rows = (tk.rows || []).map(r => {
+      let vol = 0, pW = 0, cW = 0, w = 0;
+      for (const src of Object.values(r.src || {})) {
+        for (const t of Object.values(src || {})) {
+          if (!t) continue;
+          vol += t.quoteVol || 0;
+          const wt = Math.max(t.quoteVol || 0, 1);
+          pW += (t.price || 0) * wt;
+          cW += (t.change || 0) * wt;
+          w += wt;
+        }
+      }
+      return { symbol: r.symbol, vol, price: w ? pW / w : null, change: w ? cW / w : null };
+    }).filter(r => r.vol > 0);
+    rows.sort((a, b) => b.vol - a.vol);
+    const pick = rows.slice(0, top);
+    const items = [];
+    let idx = 0;
+    const worker = async () => {
+      while (idx < pick.length) {
+        const r = pick[idx++];
+        try {
+          const k = await getKlines({ symbol: r.symbol, interval: '1h', sources: ['binance'], markets: ['spot'], limit: 48, before: null });
+          const cs = k.candles || [];
+          if (cs.length < 24) continue;
+          let now = 0, prev = 0;
+          for (let i = cs.length - 24; i < cs.length; i++) now += cs[i].q || 0;
+          for (let i = Math.max(0, cs.length - 48); i < cs.length - 24; i++) prev += cs[i].q || 0;
+          if (prev <= 0) continue;
+          const ratio = now / prev;
+          if (ratio < 1.05) continue;
+          items.push({
+            symbol: r.symbol,
+            ratio: Math.round(ratio * 100) / 100,
+            vol24: Math.round(now),
+            price: r.price,
+            change: r.change
+          });
+        } catch {}
+      }
+    };
+    await Promise.all(Array.from({ length: 10 }, worker));
+    items.sort((a, b) => b.ratio - a.ratio);
+    return { ok: true, items: items.slice(0, 30), ts: Date.now() };
+  });
+}
+
+// ---------- Мгновенный поток цены открытого графика (SSE) ----------
+// Клиент держит EventSource: каждая сделка (WebSocket биржи в live) или
+// обновление REST-тика (demo/страховка) уходит в график сразу, без опроса.
+const sseStreams = new Map(); // key -> {clients:Set, timer, ws, last}
+
+function sseBroadcast(st, t) {
+  st.last = t;
+  const line = 'data: ' + JSON.stringify(t) + '\n\n';
+  for (const c of st.clients) {
+    try { c.write(line); } catch {}
+  }
+}
+
+async function openPriceStream(req, res, { symbol, sources, markets }) {
+  try {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    res.write(':ok\n\n');
+  } catch { return; }
+
+  const key = `${symbol}|${sources.join(',')}|${markets.join(',')}`;
+  let st = sseStreams.get(key);
+  if (!st) {
+    st = { clients: new Set(), timer: null, ws: null, last: null };
+    sseStreams.set(key, st);
+  }
+  st.clients.add(res);
+
+  // мгновенный снимок при подключении
+  getTick({ symbol, sources, markets })
+    .then(t => { if (t && Number.isFinite(t.price)) sseBroadcast(st, t); })
+    .catch(() => {});
+
+  if (!st.timer) {
+    // фоновый REST-цикл: страховка и основной источник в demo (цена меняется со временем)
+    st.timer = setInterval(async () => {
+      if (!st.clients.size) return;
+      try {
+        const t = await getTick({ symbol, sources, markets });
+        if (t && Number.isFinite(t.price) &&
+            (!st.last || t.price !== st.last.price || t.change !== st.last.change)) {
+          sseBroadcast(st, t);
+        }
+      } catch {}
+    }, 700);
+    if (st.timer.unref) st.timer.unref();
+
+    // live + Binance: WebSocket сделок — настоящее «моментально» (каждый трейд)
+    if (mode === 'live' && sources.includes('binance') && typeof WebSocket !== 'undefined') {
+      try {
+        const wsSym = symbol.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+        const ws = new WebSocket('wss://stream.binance.com:9443/ws/' + wsSym + '@trade');
+        st.ws = ws;
+        ws.onmessage = ev => {
+          try {
+            const m = JSON.parse(ev.data);
+            const price = Number(m.p);
+            if (!Number.isFinite(price)) return;
+            sseBroadcast(st, {
+              price,
+              change: st.last && Number.isFinite(st.last.change) ? st.last.change : null,
+              ts: Date.now()
+            });
+          } catch {}
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+        ws.onclose = () => { if (st.ws === ws) st.ws = null; };
+      } catch {}
+    }
+  }
+
+  const ping = setInterval(() => { try { res.write(':ping\n\n'); } catch {} }, 15000);
+  if (ping.unref) ping.unref();
+
+  req.on('close', () => {
+    clearInterval(ping);
+    st.clients.delete(res);
+    if (!st.clients.size) {
+      clearInterval(st.timer);
+      st.timer = null;
+      if (st.ws) { try { st.ws.close(); } catch {} st.ws = null; }
+      sseStreams.delete(key);
+    }
   });
 }
 
@@ -668,6 +843,7 @@ const server = http.createServer(async (req, res) => {
         exchanges: EXCHANGES,
         markets: MARKETS,
         intervals: INTERVALS,
+        metastockReady: await metaAvailable(),
         now: Date.now()
       });
     }
@@ -747,6 +923,23 @@ const server = http.createServer(async (req, res) => {
         lsources
       });
       return sendJson(res, out);
+    }
+
+    if (p === '/api/vols') {
+      const q = url.searchParams;
+      const top = Math.min(Math.max(parseInt(q.get('top') || '40', 10) || 40, 5), 80);
+      return sendJson(res, await volumeSpikes({ top }));
+    }
+
+    if (p === '/api/stream') {
+      const q = url.searchParams;
+      const symbol = q.get('symbol');
+      if (!symbol) throw badRequest('не указан символ');
+      return await openPriceStream(req, res, {
+        symbol,
+        sources: (q.get('sources') || 'binance').split(',').filter(Boolean),
+        markets: (q.get('markets') || 'spot,futures').split(',').filter(Boolean)
+      });
     }
 
     if (p === '/api/health') {
