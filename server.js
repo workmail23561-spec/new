@@ -20,8 +20,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const FORCE_DEMO = process.env.DEMO === '1';
+const FORCE_LIVE = process.env.LIVE === '1'; // тесты: живой путь без доступа к биржам
 
-const TICKER_TTL = 3500;            // таблица опрашивается каждые4с — данные почти в реальном времени
+const TICKER_TTL = 2500;            // таблица опрашивается каждые3с — данные почти в реальном времени
 const KLINE_TTL_LATEST = 6000;      // свежие свечи обычных ТФ
 const KLINE_TTL_FAST = 2500;        // секундные ТФ — почти без кэша
 const KLINE_TTL_HISTORY = 600000;   // история (before) не меняется — кэшируем надолго
@@ -34,6 +35,7 @@ const MIN_QUOTE_VOL = 100000; // не тащим микрокапы с бирж
 // ---------- Режим live/demo ----------
 let mode = 'demo';
 async function refreshMode() {
+  if (FORCE_LIVE) { mode = 'live'; return; }
   if (FORCE_DEMO) { mode = 'demo'; return; }
   try {
     const live = await probeLive();
@@ -335,7 +337,7 @@ function withTimeout(p, ms, label) {
   ]);
 }
 
-async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, before }) {
+async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, before, timeoutMs = 15000 }) {
   const streams = [];
   const used = {};
   const errors = [];
@@ -355,7 +357,7 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
     // таймаут на поток: медленная биржа не должна тормозить открытие графика
     const base = await withTimeout(
       fetchBaseCandles(ad, symbol, market, baseSec, need, before),
-      4000, `${src}/${market}`
+      timeoutMs, `${src}/${market}`
     );
     if (!base.length) throw new Error('empty klines');
     const rolled = rollupCandles(base, intervalSec);
@@ -383,50 +385,59 @@ async function getKlines(params) {
   if (!sec) throw badRequest('неизвестный таймфрейм');
   if (!symbol) throw badRequest('не указан символ');
 
-  const cacheKey = `${symbol}|${interval}|${sources.join(',')}|${markets.join(',')}|${limit}|${before}`;
-  // история кэшируется надолго, секундные ТФ — коротко, остальное — умеренно
+  // Один «главный» ключ на символ/ТФ/источники: график (600), живой тик (3)
+  // и уровни читают одну запись — история грузится один раз, остальное из кэша.
+  // История (before) кэшируется отдельно и надолго; секундные ТФ — в быстром кэше.
+  const bucket = before ? 'h:' + before : 'main';
+  const fullLimit = before ? limit : Math.max(limit, 600);
+  const cacheKey = `${symbol}|${interval}|${sources.join(',')}|${markets.join(',')}|${bucket}`;
   const kCache = before ? klineHistoryCache : (sec < 60 ? klineFastCache : klineCache);
 
-  if (mode === 'demo') {
-    const hit = kCache.get('demo:' + cacheKey);
-    if (hit) return hit;
-    const now = Date.now();
-    // в режиме before генерируем окно, заканчивающееся строго до запрошенной свечи
-    const genRef = before ? before - sec * 1000 : now;
-    const need = Math.min(limit + 5, 800);
-    const streams = [];
-    const used = {};
-    const errors = [];
-    const per = demo.klines(symbol, sec, need, genRef);
-    for (const src of sources) {
-      if (!per[src]) continue;
-      for (const market of markets) {
-        const arr = per[src][market];
-        if (arr && arr.length) {
-          streams.push(arr);
-          used[src] = used[src] || {};
-          used[src][market] = arr.length;
+  const compute = async () => {
+    if (mode === 'demo') {
+      const now = Date.now();
+      // в режиме before генерируем окно, заканчивающееся строго до запрошенной свечи
+      const genRef = before ? before - sec * 1000 : now;
+      const need = Math.min(fullLimit + 5, 800);
+      const streams = [];
+      const used = {};
+      const errors = [];
+      const per = demo.klines(symbol, sec, need, genRef);
+      for (const src of sources) {
+        if (!per[src]) continue;
+        for (const market of markets) {
+          const arr = per[src][market];
+          if (arr && arr.length) {
+            streams.push(arr);
+            used[src] = used[src] || {};
+            used[src][market] = arr.length;
+          }
         }
       }
+      await pushMetaStream({ symbol, intervalSec: sec, sources, markets, streams, used, errors });
+      let candles = mergeCandleStreams(streams);
+      if (before) candles = candles.filter(k => k.t < before);
+      if (candles.length > fullLimit) candles = candles.slice(-fullLimit);
+      return { mode, symbol, interval, candles, sources: used, errors };
     }
-    await pushMetaStream({ symbol, intervalSec: sec, sources, markets, streams, used, errors });
-    let candles = mergeCandleStreams(streams);
-    if (before) candles = candles.filter(k => k.t < before);
-    if (candles.length > limit) candles = candles.slice(-limit);
-    const payload = { mode, symbol, interval, candles, sources: used, errors };
-    klineCache.set('demo:' + cacheKey, payload);
-    return payload;
-  }
-
-  const hit = klineCache.get('live:' + cacheKey);
-  if (hit) return hit;
-  const payload = await klineCache.getOrCompute('live:' + cacheKey, async () => {
-    const res = await buildLiveKlines({ symbol, intervalSec: sec, sources, markets, limit, before });
+    const res = await buildLiveKlines({ symbol, intervalSec: sec, sources, markets, limit: fullLimit, before });
     return { mode, symbol, interval, ...res };
-  });
-  // история кэшируется дольше
-  if (ttlKind === 'history') klineCache.set('live:' + cacheKey, payload);
-  return payload;
+  };
+
+  // запросу отдаём только нужный хвост (тик limit=3 не тащит 600 свечей наружу)
+  const slice = p => {
+    if (!p || !Array.isArray(p.candles) || p.candles.length <= limit) return p;
+    return { ...p, candles: p.candles.slice(-limit) };
+  };
+
+  const e = kCache.map.get(cacheKey);
+  if (e && e.value !== undefined) {
+    if (Date.now() - e.ts < kCache.ttl) return slice(e.value); // свежий — сразу
+    // устаревший, но живой: отдаём мгновенно, обновляем в фоне (SWR)
+    if (!e.inflight) kCache.getOrCompute(cacheKey, compute).catch(() => {});
+    return slice(e.value);
+  }
+  return slice(await kCache.getOrCompute(cacheKey, compute));
 }
 
 // ---------- Живая цена одного символа (для обновления последней свечи графика) ----------
@@ -455,7 +466,7 @@ async function getTick({ symbol, sources, markets }) {
       return w > 0 ? { price: pW / w, change: cW / w, ts: Date.now() } : null;
     }
     // живой режим: одна свеча 1m у выбранных источников — дёшево и почти в реальном времени
-    const res = await buildLiveKlines({ symbol, intervalSec: 60, sources, markets, limit: 1, before: null });
+    const res = await buildLiveKlines({ symbol, intervalSec: 60, sources, markets, limit: 1, before: null, timeoutMs: 4000 });
     const last = res.candles && res.candles[res.candles.length - 1];
     return last ? { price: last.c, change: null, ts: Date.now() } : null;
   });

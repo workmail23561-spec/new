@@ -140,7 +140,8 @@ function barsFetch(sym, ivId, limit = 600, before) {
   inflightGets.set(key, p);
   return p;
 }
-/** Загрузка стартовых свечей: из кэша мгновенно + фоновая ревалидация */
+/** Загрузка стартовых свечей: из кэша мгновенно + фоновая ревалидация.
+ *  При пустом ответе с ошибкой — одна повторная попытка (500/таймаут/429). */
 async function loadInitBars(sym, ivId) {
   const key = chartCacheKey(sym, ivId);
   const hit = cacheFresh(key);
@@ -149,11 +150,19 @@ async function loadInitBars(sym, ivId) {
     barsFetch(sym, ivId, 600).catch(() => {});
     return hit;
   }
-  try {
-    return await barsFetch(sym, ivId, 600);
-  } catch (e) {
-    return { ts: Date.now(), bars: [], errors: [{ src: 'network', error: String(e.message || e) }] };
+  const attempt = async () => {
+    try {
+      return await barsFetch(sym, ivId, 600);
+    } catch (e) {
+      return { ts: 0, bars: [], errors: [{ src: 'network', error: String(e.message || e) }] };
+    }
+  };
+  let entry = await attempt();
+  if (!entry.bars.length && entry.errors && entry.errors.length) {
+    await new Promise(r => setTimeout(r, 900));
+    entry = await attempt();
   }
+  return entry;
 }
 /** Прогрев кэша при наведении на строку — клик по монете открывает график мгновенно */
 function prefetchSymbol(sym) {
@@ -485,6 +494,7 @@ function cancelDrawing() {
   drawingId = null;
 }
 
+let dataHint = false; // показана ли сейчас ошибка загрузки данных (снимается, когда данные пошли)
 function setHint(text) { el.toolsHint.textContent = text; }
 
 function initChart() {
@@ -628,8 +638,8 @@ function makeLoader() {
   let loadGen = 0; // поколение загрузки: устаревшие ответы отбрасываются
   return {
     async getBars({ type, period, timestamp, callback }) {
-      // смена контекста (новая инициализация/дозагрузка «вперёд» по времени) = новое поколение
-      if (type === 'init' || type === 'backward') loadGen++;
+      // новая инициализация = новое поколение (backward — нет: он не должен убивать init)
+      if (type === 'init') loadGen++;
       const gen = loadGen;
       const done = (bars, more) => {
         if (gen !== loadGen) { callback([], false); return; } // ответ устарел — не показываем
@@ -643,11 +653,18 @@ function makeLoader() {
         if (type === 'init') {
           const entry = await loadInitBars(state.selected, ivId);
           const bars = entry.bars;
-          if (entry.errors && entry.errors.length && bars.length === 0) {
-            setHint('Нет данных у включённых бирж для этого ТФ');
-          } else if (entry.errors && entry.errors.length) {
-            const srcs = [...new Set(entry.errors.map(e => e.src))].join(', ');
-            setHint(`ТФ ${ivId}: ${srcs} не поддержали — график из остальных источников`);
+          // подсказка — только если загрузка всё ещё актуальна (не переключились)
+          if (gen === loadGen) {
+            if (bars.length && entry.errors && entry.errors.length) {
+              const srcs = [...new Set(entry.errors.map(e => e.src))].join(', ');
+              setHint(`ТФ ${ivId}: ${srcs} не поддержали — график из остальных источников`);
+              dataHint = true;
+            } else if (bars.length) {
+              if (dataHint) { setHint(''); dataHint = false; } // история загрузилась — ошибку убираем
+            } else {
+              setHint('Нет данных у включённых бирж для этого ТФ');
+              dataHint = true;
+            }
           }
           done(bars, { forward: bars.length >= 300, backward: false });
           if (gen === loadGen) drawLevels(); // уровни — только для актуальной загрузки
@@ -709,10 +726,11 @@ function makeLoader() {
           if (bar) {
             if (tk) updateLiveHeader(tk);
             if (!crosshairActive) renderHud(bar);
+            if (dataHint) { setHint(''); dataHint = false; } // данные идут — ошибку загрузки убираем
           }
         } catch {}
       };
-      poll = setInterval(tickOnce, 1500);
+      poll = setInterval(tickOnce, 1000); // тик графика — раз в секунду
       tickOnce();
     },
     unsubscribeBar() {
@@ -1156,7 +1174,7 @@ async function boot() {
   await refreshTickers();
   updateAgo();
 
-  setInterval(refreshTickers, 4000); // данные по всем монетам — каждые 4 секунды
+  setInterval(refreshTickers, 3000); // таблица слева — каждые 3 секунды
   setInterval(updateAgo, 1000);
   setInterval(async () => {
     try {
