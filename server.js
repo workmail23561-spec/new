@@ -488,9 +488,8 @@ function computeLevels(candles, priceNow) {
     }
   }
   const graded = clusters.map(c => ({ price: c.sumP / c.n, touches: c.n, vol: c.q }));
-  // «чёткие» уровни — минимум 2 касания; если их мало, добавляем одиночные пивоты
-  let levels = graded.filter(l => l.touches >= 2);
-  if (levels.length < 4) levels = graded;
+  // ТОЛЬКО чёткие уровни — минимум 2 касания; одиночные пивоты не показываем
+  const levels = graded.filter(l => l.touches >= 2);
   if (levels.length < 2) return null;
 
   const maxQ = Math.max(...levels.map(l => l.vol), 1);

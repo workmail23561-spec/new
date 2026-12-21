@@ -117,6 +117,7 @@
           <span class="tool-sep"></span>
           <button class="tool tool-ind active" data-ind="VOL" title="Объём торгов">VOL</button>
           <button class="tool tool-ind active" data-ind="Trades" title="Количество сделок"> Deals</button>
+          <button class="tool tool-ind active" id="toolLevels" title="Чёткие уровни S/R на графике — включить/выключить отображение">⌗ Уровни</button>
         </div>
         <div class="tools-hint" id="toolsHint">Кликните монету в таблице</div>
       </div>
@@ -141,7 +142,7 @@
     <div class="lv-toolbar">
       <span class="lv-title">Ключевые уровни — топ-20 по объёму 24ч</span>
       <label class="lv-lab">ТФ
-        <select id="lvTf" class="lv-select" title="Таймфрейм расчёта уровней (общий с графиком)"></select>
+        <span id="lvTf" class="lv-tf-now" title="Уровни считаются строго для таймфрейма, открытого на графике — вкладка всегда следует за графиком">—</span>
       </label>
       <label class="lv-lab">Авто
         <select id="lvAuto" class="lv-select" title="Автоматическое обновление уровней">

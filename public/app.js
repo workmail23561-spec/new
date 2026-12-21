@@ -23,6 +23,7 @@ const state = {
   interval: '5m',
   chartSrc: 'all',        // биржа-источник графика: 'all' = сумма включённых
   tab: 'screener',
+  levelsOn: (() => { try { return localStorage.getItem('cs_pro_levels_on') !== '0'; } catch { return true; } })(),
   lv: { ts: 0, items: null, interval: null, timer: null },
   lastTick: 0,
   ind: { VOL: true, Trades: true }
@@ -399,7 +400,7 @@ function buildTfRow() {
     b.onclick = () => {
       state.interval = iv.id;
       el.tfRow.querySelectorAll('.tf-btn').forEach(x => x.classList.toggle('active', x.dataset.iv === iv.id));
-      if (el.lvTf) el.lvTf.value = iv.id; // синхронизация с вкладкой «Уровни»
+      syncLvTf(); // вкладка «Уровни» всегда следует за открытым ТФ графика
       if (chart) {
         chart.setPeriod(secToPeriod(iv.sec));
         setHint(`ТФ ${iv.id} — рисуйте лучи, линии и TP уровни`);
@@ -723,6 +724,7 @@ function levelStyles(lv) {
 /** Загружает чёткие уровни текущей монеты/ТФ/биржи и рисует горизонтальные линии */
 async function drawLevels() {
   if (!chart || !state.selected) return;
+  if (!state.levelsOn) { clearLevelOverlays(); return; } // отображение выключено
   const sym = state.selected, iv = state.interval, token = ++levelsToken;
   clearLevelOverlays();
   try {
@@ -809,6 +811,16 @@ el.drawTools.addEventListener('click', e => {
     }
     drawingId = null;
     drawLevels(); // уровни вернутся после очистки пользовательских рисунков
+    return;
+  }
+
+  if (btn.id === 'toolLevels') {
+    // включение/выключение отображения чётких уровней на графике
+    state.levelsOn = !state.levelsOn;
+    try { localStorage.setItem('cs_pro_levels_on', state.levelsOn ? '1' : '0'); } catch {}
+    btn.classList.toggle('active', state.levelsOn);
+    if (state.levelsOn) drawLevels(); else clearLevelOverlays();
+    setHint(state.levelsOn ? 'Чёткие уровни включены' : 'Уровни скрыты');
     return;
   }
 
@@ -985,16 +997,14 @@ function showTab(tab) {
   }
 }
 
+/** Отображение ТФ во вкладке «Уровни» — всегда равен открытому ТФ графика */
+function syncLvTf() {
+  if (el.lvTf) el.lvTf.textContent = state.interval;
+}
+
 function buildLvControls() {
-  if (!el.lvTf || !el.lvBody) return;
-  el.lvTf.innerHTML = state.intervals.map(i => `<option value="${i.id}">${i.id}</option>`).join('');
-  el.lvTf.value = state.interval;
-  el.lvTf.onchange = () => {
-    state.interval = el.lvTf.value;
-    buildTfRow(); // синхронизируем строку ТФ графика
-    reloadChart();
-    loadLevels(true);
-  };
+  if (!el.lvBody) return;
+  syncLvTf();
   el.lvRefresh.onclick = () => loadLevels(true);
   el.lvAuto.onchange = () => {
     if (state.lv.timer) { clearInterval(state.lv.timer); state.lv.timer = null; }
@@ -1086,6 +1096,9 @@ async function boot() {
     buildTabs();
     buildLvControls();
     updateSortHeaders();
+    // синхронизация кнопки «Уровни» с сохранённым состоянием
+    const tlBtn = document.getElementById('toolLevels');
+    if (tlBtn) tlBtn.classList.toggle('active', state.levelsOn);
   } catch (e) {
     console.error('bootstrap', e);
     setHint('Ошибка подключения к серверу');

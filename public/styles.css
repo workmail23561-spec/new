@@ -417,3 +417,15 @@ body {
   padding: 2px 7px;
   letter-spacing: .04em;
 }
+
+/* ТФ во вкладке «Уровни» — только чтение, всегда равен открытому ТФ графика */
+.lv-tf-now {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-weight: 700;
+  padding: 3px 9px;
+  background: var(--chip);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  letter-spacing: .03em;
+}
