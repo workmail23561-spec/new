@@ -106,15 +106,31 @@ async function mergeMetaTickers(payload) {
   return payload;
 }
 
-/** Свечи MetaStock в общий поток (источник metastock, рынок spot) */
-async function pushMetaStream({ symbol, intervalSec, sources, markets, streams, used, errors }) {
+/**
+ * MetaStock в общий ряд (источник metastock, рынок spot).
+ * Биржа — источник истины: meta только ДОЗАПОЛНЯЕТ бакеты, которых нет
+ * (дырки/недоступные периоды). Раньше meta шла равноправным потоком, и
+ * сдвинутые CSV-метки ломали close против open — график «только зелёный/красный».
+ */
+async function pushMetaStream({ symbol, intervalSec, sources, markets, candles, before = null, used, errors }) {
   if (!sources.includes('metastock') || !markets.includes('spot')) return;
   try {
-    const candles = await metaCandles(symbol, intervalSec);
-    if (candles && candles.length) {
-      streams.push(candles);
+    const meta = await metaCandles(symbol, intervalSec);
+    if (!meta || !meta.length) return;
+    const have = new Set(candles.map(c => c.t));
+    let filled = 0;
+    for (const mc of meta) {
+      if (before != null && mc.t >= before) continue; // не лезем в «будущее» истории
+      if (!have.has(mc.t)) {
+        candles.push(mc);
+        have.add(mc.t);
+        filled++;
+      }
+    }
+    if (filled > 0) {
+      candles.sort((a, b) => a.t - b.t);
       used.metastock = used.metastock || {};
-      used.metastock.spot = candles.length;
+      used.metastock.spot = filled;
     }
   } catch (e) {
     errors.push({ src: 'metastock', market: 'spot', error: String(e.message || e) });
@@ -362,7 +378,11 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
       timeoutMs, `${src}/${market}`
     );
     if (!base.length) throw new Error('empty klines');
-    const rolled = rollupCandles(base, intervalSec);
+    // санация: одна битая свеча (NaN/ноль/шиль<тела) красила график одним цветом
+    const rolled = rollupCandles(base, intervalSec).filter(k =>
+      Number.isFinite(k.o) && Number.isFinite(k.h) && Number.isFinite(k.l) && Number.isFinite(k.c) &&
+      k.o > 0 && k.h > 0 && k.l > 0 && k.c > 0 && k.h >= k.l
+    ).map(k => ({ ...k, h: Math.max(k.h, k.o, k.c), l: Math.min(k.l, k.o, k.c) }));
     return { src, market, candles: rolled };
   }));
   results.forEach((r, i) => {
@@ -375,8 +395,8 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
       errors.push({ src, market, error: String(r.reason?.message || r.reason) });
     }
   });
-  await pushMetaStream({ symbol, intervalSec, sources, markets, streams, used, errors });
   let candles = mergeCandleStreams(streams);
+  await pushMetaStream({ symbol, intervalSec, sources, markets, candles, before, used, errors });
   if (candles.length > limit) candles = candles.slice(-limit);
   return { candles, sources: used, errors };
 }
@@ -416,8 +436,8 @@ async function getKlines(params) {
           }
         }
       }
-      await pushMetaStream({ symbol, intervalSec: sec, sources, markets, streams, used, errors });
       let candles = mergeCandleStreams(streams);
+      await pushMetaStream({ symbol, intervalSec: sec, sources, markets, candles, before, used, errors });
       if (before) candles = candles.filter(k => k.t < before);
       if (candles.length > fullLimit) candles = candles.slice(-fullLimit);
       return { mode, symbol, interval, candles, sources: used, errors };
