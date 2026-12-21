@@ -110,7 +110,7 @@ async function fetchTick(symbol) {
 
 // ============ Мгновенный график: клиентский кэш + префетч ============
 const chartCache = new Map();        // key -> {ts, bars, errors}
-const inflightKeys = new Set();
+const inflightGets = new Map();      // key -> Promise — один запрос на ключ вместо дублей
 const CHART_CACHE_TTL = 20000;
 const CHART_CACHE_MAX = 40;
 
@@ -126,36 +126,41 @@ function cacheFresh(key) {
   const hit = chartCache.get(key);
   return hit && Date.now() - hit.ts < CHART_CACHE_TTL ? hit : null;
 }
+/** Единый сетевой запрос свечей на ключ: клик + префетч + ревалидация не дублируют друг друга */
+function barsFetch(sym, ivId, limit = 600, before) {
+  const key = chartCacheKey(sym, ivId) + '|' + limit + '|' + (before || '');
+  const exist = inflightGets.get(key);
+  if (exist) return exist;
+  const p = fetchKlines(sym, ivId, limit, before).then(r => {
+    const bars = (r.candles || []).map(toBar);
+    const entry = { ts: Date.now(), bars, errors: r.errors || [] };
+    if (bars.length) cachePut(chartCacheKey(sym, ivId), entry);
+    return entry;
+  }).finally(() => inflightGets.delete(key));
+  inflightGets.set(key, p);
+  return p;
+}
 /** Загрузка стартовых свечей: из кэша мгновенно + фоновая ревалидация */
 async function loadInitBars(sym, ivId) {
   const key = chartCacheKey(sym, ivId);
   const hit = cacheFresh(key);
   if (hit) {
-    if (!inflightKeys.has(key)) {
-      inflightKeys.add(key);
-      fetchKlines(sym, ivId, 600).then(r => {
-        const bars = (r.candles || []).map(toBar);
-        if (bars.length) cachePut(key, { ts: Date.now(), bars, errors: r.errors || [] });
-      }).catch(() => {}).finally(() => inflightKeys.delete(key));
-    }
+    // фоновая ревалидация — тем же общим запросом (без дублей)
+    barsFetch(sym, ivId, 600).catch(() => {});
     return hit;
   }
-  const r = await fetchKlines(sym, ivId, 600);
-  const bars = (r.candles || []).map(toBar);
-  const entry = { ts: Date.now(), bars, errors: r.errors || [] };
-  if (bars.length) cachePut(key, entry);
-  return entry;
+  try {
+    return await barsFetch(sym, ivId, 600);
+  } catch (e) {
+    return { ts: Date.now(), bars: [], errors: [{ src: 'network', error: String(e.message || e) }] };
+  }
 }
 /** Прогрев кэша при наведении на строку — клик по монете открывает график мгновенно */
 function prefetchSymbol(sym) {
   if (!sym || !chart) return;
   const key = chartCacheKey(sym, state.interval);
-  if (cacheFresh(key) || inflightKeys.has(key)) return;
-  inflightKeys.add(key);
-  fetchKlines(sym, state.interval, 600).then(r => {
-    const bars = (r.candles || []).map(toBar);
-    if (bars.length) cachePut(key, { ts: Date.now(), bars, errors: r.errors || [] });
-  }).catch(() => {}).finally(() => inflightKeys.delete(key));
+  if (cacheFresh(key) || inflightGets.has(key)) return;
+  barsFetch(sym, state.interval, 600).catch(() => {});
 }
 
 // ================= Агрегация =================
@@ -414,6 +419,9 @@ function buildTfRow() {
 let chart = null;
 let drawingId = null;
 let activeTool = 'cursor';
+let crosshairActive = false;   // курсор над графиком — HUD не трогаем живыми тиками
+let liveHeaderPrice = null;    // последняя живая цена в шапке (для смены цвета)
+let lastTickAt = 0;            // когда последний раз обновлялась цена в шапке по тику
 const DRAW_KEY = 'cs_pro_drawings_v1';
 let drawings = {};
 try { drawings = JSON.parse(localStorage.getItem(DRAW_KEY) || '{}'); } catch { drawings = {}; }
@@ -555,6 +563,7 @@ function initChart() {
   // HUD при наведении
   chart.subscribeAction('onCrosshairChange', cross => {
     const k = cross && cross.kLineData;
+    crosshairActive = !!k;
     if (k) renderHud(k);
     else {
       const dl = chart.getDataList();
@@ -616,8 +625,16 @@ function toBar(k) {
 
 function makeLoader() {
   let poll = null;
+  let loadGen = 0; // поколение загрузки: устаревшие ответы отбрасываются
   return {
     async getBars({ type, period, timestamp, callback }) {
+      // смена контекста (новая инициализация/дозагрузка «вперёд» по времени) = новое поколение
+      if (type === 'init' || type === 'backward') loadGen++;
+      const gen = loadGen;
+      const done = (bars, more) => {
+        if (gen !== loadGen) { callback([], false); return; } // ответ устарел — не показываем
+        callback(bars, more);
+      };
       const sec = periodToSec(period);
       const iv = state.intervals.find(i => i.sec === sec);
       const ivId = iv ? iv.id : '5m';
@@ -632,18 +649,18 @@ function makeLoader() {
             const srcs = [...new Set(entry.errors.map(e => e.src))].join(', ');
             setHint(`ТФ ${ivId}: ${srcs} не поддержали — график из остальных источников`);
           }
-          callback(bars, { forward: bars.length >= 300, backward: false });
-          drawLevels(); // чёткие уровни — фоном, не блокирует открытие графика
+          done(bars, { forward: bars.length >= 300, backward: false });
+          if (gen === loadGen) drawLevels(); // уровни — только для актуальной загрузки
         } else if (type === 'forward') {
           // подгрузка истории (старше timestamp)
           const r = await fetchKlines(state.selected, ivId, 300, timestamp);
           const bars = (r.candles || []).map(toBar);
-          callback(bars, bars.length >= 100);
+          done(bars, bars.length >= 100);
         } else if (type === 'backward') {
           // подгрузка более новых свечей
           const r = await fetchKlines(state.selected, ivId, 200);
           const bars = (r.candles || []).map(toBar).filter(b => b.timestamp > (timestamp || 0));
-          callback(bars, false);
+          done(bars, false);
         } else {
           callback([], false);
         }
@@ -652,15 +669,14 @@ function makeLoader() {
         callback([], false);
       }
     },
-    subscribeBar({ period, callback }) {
+    subscribeBar({ callback }) {
       if (poll) clearInterval(poll);
-      const sec = periodToSec(period);
       let lastBar = null;
       const tickOnce = async () => {
         if (!state.selected) return;
         try {
-          const iv = state.intervals.find(i => i.sec === sec);
-          const ivId = iv ? iv.id : '5m';
+          // ТФ берём из состояния (а не из замыкания) — всегда актуальный открытый график
+          const ivId = state.interval;
           // свечи (обновляются по TTL кэша) + живая цена (тик каждые 1.2с на сервере)
           const [kr, tk] = await Promise.all([
             fetchKlines(state.selected, ivId, 3),
@@ -668,8 +684,9 @@ function makeLoader() {
           ]);
           const candles = kr.candles || [];
           const last = candles[candles.length - 1];
+          let bar = null;
           if (last) {
-            const bar = toBar(last);
+            bar = toBar(last);
             if (tk && Number.isFinite(tk.price)) {
               bar.close = tk.price;
               bar.high = Math.max(bar.high, tk.price);
@@ -679,7 +696,7 @@ function makeLoader() {
             callback(bar);
           } else if (lastBar && tk && Number.isFinite(tk.price)) {
             // кэш свечей ещё не обновился — двигаем close от живой цены
-            const bar = {
+            bar = {
               ...lastBar,
               close: tk.price,
               high: Math.max(lastBar.high, tk.price),
@@ -687,6 +704,11 @@ function makeLoader() {
             };
             lastBar = bar;
             callback(bar);
+          }
+          // живая цена в шапке графика и HUD (если курсор не «держит» другую свечу)
+          if (bar) {
+            if (tk) updateLiveHeader(tk);
+            if (!crosshairActive) renderHud(bar);
           }
         } catch {}
       };
@@ -714,9 +736,9 @@ function clearLevelOverlays() {
 
 function levelStyles(lv) {
   const strong = lv.touches >= 3;
-  const color = lv.type === 'R' ? 'rgba(246,70,93,.9)' : 'rgba(46,189,133,.9)';
+  const color = lv.type === 'R' ? 'rgba(246,70,93,.95)' : 'rgba(46,189,133,.95)';
   return {
-    line: { color, size: strong ? 1.8 : 1.2, style: strong ? 'solid' : 'dashed' },
+    line: { color, size: strong ? 2 : 1.4, style: strong ? 'solid' : 'dashed' },
     text: { show: false, color, size: 10 }
   };
 }
@@ -735,7 +757,10 @@ async function drawLevels() {
     });
     const data = await api('/api/levels?' + p);
     if (token !== levelsToken || state.selected !== sym || !data || !data.ok) return;
-    for (const lv of (data.top || []).slice(0, 6)) {
+    // сбалансированно: по3 сильнейших уровня с каждой стороны (R и S всегда видны)
+    const rTop = [...(data.r || [])].sort((a, b) => b.strength - a.strength).slice(0, 3);
+    const sTop = [...(data.s || [])].sort((a, b) => b.strength - a.strength).slice(0, 3);
+    for (const lv of [...rTop, ...sTop]) {
       try {
         chart.createOverlay({
           name: 'horizontalStraightLine',
@@ -753,6 +778,8 @@ function selectSymbol(sym) {
   if (!chart) return;
   if (state.selected && state.selected !== sym) saveDrawings(state.selected);
   state.selected = sym;
+  liveHeaderPrice = null; // новая монета — цвет цены считаем заново
+  lastTickAt = 0;
   renderTable();
   updateChartHeader();
   const price = lastKnownPrice();
@@ -762,6 +789,22 @@ function selectSymbol(sym) {
   restoreDrawings(sym);
   drawLevels(); // уровни новой монеты (после очистки старых)
   setHint('Рисуйте:／ линия · ➚ луч · ─ TP · 🏷 метка TP ·斐 Фибо');
+}
+
+/** Живая цена монеты в шапке графика — по тику каждые ~1.5с */
+function updateLiveHeader(tk) {
+  if (!tk || !Number.isFinite(tk.price) || !state.selected) return;
+  const prev = liveHeaderPrice;
+  liveHeaderPrice = tk.price;
+  lastTickAt = Date.now();
+  el.chPrice.textContent = fmtPrice(tk.price);
+  if (prev != null && tk.price !== prev) {
+    el.chPrice.style.color = tk.price > prev ? 'var(--up)' : 'var(--down)';
+  }
+  if (Number.isFinite(tk.change)) {
+    el.chChange.textContent = fmtPct(tk.change);
+    el.chChange.className = 'ch-change ' + (tk.change >= 0 ? 'up' : 'down');
+  }
 }
 
 function updateChartHeader() {
@@ -776,10 +819,13 @@ function updateChartHeader() {
   }
   const up = r.change >= 0;
   el.chSymbol.textContent = r.symbol;
-  el.chPrice.textContent = fmtPrice(r.price);
-  el.chPrice.style.color = up ? 'var(--up)' : 'var(--down)';
-  el.chChange.textContent = fmtPct(r.change);
-  el.chChange.className = 'ch-change ' + (up ? 'up' : 'down');
+  // если пришёл свежий тик (<3.5с) — цена в шапке уже живая, не перетираем агрегатом таблицы
+  if (Date.now() - lastTickAt > 3500) {
+    el.chPrice.textContent = fmtPrice(r.price);
+    el.chPrice.style.color = up ? 'var(--up)' : 'var(--down)';
+    el.chChange.textContent = fmtPct(r.change);
+    el.chChange.className = 'ch-change ' + (up ? 'up' : 'down');
+  }
   el.chSources.innerHTML = r.srcDetail.map(d => {
     const names = d.markets.map(m => m === 'spot' ? 'Спот' : 'Фьюч').join('+');
     return `<span class="src-pip${d.markets.length === 1 && d.markets[0] === 'futures' ? ' fut' : d.markets.length === 2 ? ' mix' : ''}" title="${EX_NAME[d.id]} — ${names}">${EX_NAME[d.id]}</span>`;
@@ -1110,7 +1156,7 @@ async function boot() {
   await refreshTickers();
   updateAgo();
 
-  setInterval(refreshTickers, 5000); // данные по всем монетам — каждые 5 секунд
+  setInterval(refreshTickers, 4000); // данные по всем монетам — каждые 4 секунды
   setInterval(updateAgo, 1000);
   setInterval(async () => {
     try {
@@ -1130,7 +1176,7 @@ async function boot() {
 // Отладочный хук: const/let внутри IIFE недоступны снаружи (нужен интеграционному harness)
 window.__app = {
   state, chartCache, renderTable, selectSymbol, prefetchSymbol,
-  drawLevels, loadLevels, showTab, chartSrcList
+  drawLevels, loadLevels, showTab, chartSrcList, updateLiveHeader, fmtPrice
 };
 
 boot();

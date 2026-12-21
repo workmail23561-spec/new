@@ -21,7 +21,7 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const FORCE_DEMO = process.env.DEMO === '1';
 
-const TICKER_TTL = 4500;            // таблица опрашивается каждые 5с — данные всегда свежие
+const TICKER_TTL = 3500;            // таблица опрашивается каждые4с — данные почти в реальном времени
 const KLINE_TTL_LATEST = 6000;      // свежие свечи обычных ТФ
 const KLINE_TTL_FAST = 2500;        // секундные ТФ — почти без кэша
 const KLINE_TTL_HISTORY = 600000;   // история (before) не меняется — кэшируем надолго
@@ -175,7 +175,7 @@ async function buildLiveTickers() {
   for (const ad of adapterList) {
     for (const market of ['spot', 'futures']) {
       jobs.push(
-        ad.tickers(market)
+        withTimeout(ad.tickers(market), 3000, `${ad.id}/${market}`)
           .then(list => ({ ad: ad.id, market, ok: true, list }))
           .catch(err => ({ ad: ad.id, market, ok: false, error: String(err.message || err) }))
       );
@@ -324,6 +324,17 @@ async function fetchBaseCandles(adapter, symbol, market, baseSec, need, before) 
   return cache.getOrCompute(key, () => fetchBaseCandlesRaw(adapter, symbol, market, baseSec, need, before));
 }
 
+/** Не даёт одной медленной бирже задерживать весь график: через ms — ошибка в её потоке */
+function withTimeout(p, ms, label) {
+  return Promise.race([
+    p,
+    new Promise((_, rej) => {
+      const t = setTimeout(() => rej(new Error(`${label}: таймаут ${ms}мс`)), ms);
+      if (t.unref) t.unref();
+    })
+  ]);
+}
+
 async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, before }) {
   const streams = [];
   const used = {};
@@ -341,7 +352,11 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
   }
   const results = await Promise.allSettled(jobs.map(async ({ src, market, ad, baseSec }) => {
     const need = Math.min(Math.ceil(limit * intervalSec / baseSec) + 4, 3000);
-    const base = await fetchBaseCandles(ad, symbol, market, baseSec, need, before);
+    // таймаут на поток: медленная биржа не должна тормозить открытие графика
+    const base = await withTimeout(
+      fetchBaseCandles(ad, symbol, market, baseSec, need, before),
+      4000, `${src}/${market}`
+    );
     if (!base.length) throw new Error('empty klines');
     const rolled = rollupCandles(base, intervalSec);
     return { src, market, candles: rolled };
@@ -459,10 +474,11 @@ function computeLevels(candles, priceNow) {
   const last = candles[n - 1];
   const price = Number.isFinite(priceNow) && priceNow > 0 ? priceNow : last.c;
   if (!Number.isFinite(price) || price <= 0) return null;
-  // допуск кластеризации: 0.4×ATR, но не уже 0.05% и не шире 0.4% от цены
-  const tol = Math.min(Math.max(atr * 0.4, price * 0.0005), price * 0.004);
+  // допуск кластеризации: 0.5×ATR, но не уже 0.1% и не шире 0.5% от цены
+  const tol = Math.min(Math.max(atr * 0.5, price * 0.001), price * 0.005);
 
   const K = 2;
+  const freshFrom = Math.floor(n * 0.3); // касание «свежее», если пивот в последних70% окна
   const pivots = [];
   for (let i = K; i < n - K; i++) {
     let isH = true, isL = true;
@@ -472,8 +488,8 @@ function computeLevels(candles, priceNow) {
       if (candles[j].l <= candles[i].l) isL = false;
       if (!isH && !isL) break;
     }
-    if (isH) pivots.push({ p: candles[i].h, q: candles[i].q || 0 });
-    if (isL) pivots.push({ p: candles[i].l, q: candles[i].q || 0 });
+    if (isH) pivots.push({ p: candles[i].h, q: candles[i].q || 0, i });
+    if (isL) pivots.push({ p: candles[i].l, q: candles[i].q || 0, i });
   }
   if (pivots.length < 6) return null;
 
@@ -481,15 +497,19 @@ function computeLevels(candles, priceNow) {
   const clusters = [];
   for (const pv of pivots) {
     const c = clusters[clusters.length - 1];
+    const isFresh = pv.i >= freshFrom ? 1 : 0;
     if (c && pv.p - c.hi <= tol) {
-      c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p;
+      c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p; c.fresh += isFresh;
     } else {
-      clusters.push({ sumP: pv.p, n: 1, q: pv.q, hi: pv.p });
+      clusters.push({ sumP: pv.p, n: 1, q: pv.q, hi: pv.p, fresh: isFresh });
     }
   }
-  const graded = clusters.map(c => ({ price: c.sumP / c.n, touches: c.n, vol: c.q }));
-  // ТОЛЬКО чёткие уровни — минимум 2 касания; одиночные пивоты не показываем
-  const levels = graded.filter(l => l.touches >= 2);
+  const graded = clusters.map(c => ({ price: c.sumP / c.n, touches: c.n, fresh: c.fresh, vol: c.q }));
+  // ТОЛЬКО чёткие и качественные: ≥2 касаний, есть свежее касание,
+  // и не «вплотную» к текущей цене (зона ±0.3×ATR — там уровень не читается)
+  const levels = graded.filter(l =>
+    l.touches >= 2 && l.fresh >= 1 && Math.abs(l.price - price) > atr * 0.3
+  );
   if (levels.length < 2) return null;
 
   const maxQ = Math.max(...levels.map(l => l.vol), 1);
@@ -511,7 +531,8 @@ async function getLevels({ symbol, interval, sources, markets }) {
   const hit = levelsCache.get(key);
   if (hit !== undefined) return hit;
   return levelsCache.getOrCompute(key, async () => {
-    const kl = await getKlines({ symbol, interval, sources, markets, limit: 400, before: null });
+    // limit600 — тот же ключ кэша, что у инициализации графика: уровни считаются «бесплатно»
+    const kl = await getKlines({ symbol, interval, sources, markets, limit: 600, before: null });
     const lv = computeLevels(kl.candles, null);
     if (!lv) return { symbol, interval, ok: false };
     return { symbol, interval, ok: true, ...lv };
