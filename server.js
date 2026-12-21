@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { INTERVALS, EXCHANGES, MARKETS, pickBaseInterval } from './lib/config.js';
 import { TtlCache, probeLive } from './lib/util.js';
-import { rollupCandles, mergeCandleStreams } from './lib/aggregator.js';
+import { rollupCandles, mergeCandleStreams, fillMissingTrades } from './lib/aggregator.js';
 import { demo } from './lib/demo.js';
 import { adapters, adapterList } from './exchanges/index.js';
 import { setMetaDir, getMetaDir, metaAvailable, metaTickers, metaCandles } from './lib/metastock.js';
@@ -151,6 +151,23 @@ function normalizeTickerRow(t) {
 // ---------- Оценка числа сделок ----------
 // Не все биржи отдают tradeCount в тикерах. Считаем сумму по тем, кто отдаёт,
 // а недостающую долю оцениваем по среднему объёму на сделку (помечаем ≈).
+
+// 24-часовое число сделок по символу из последних живых тикеров (сумма
+// запрошенных источников/рынков). Bybit и OKX не отдают tr в свечах — по
+// этому числу сервер оценивает «Сделки» для графика.
+function tickerTrades24(symbol, sources, markets) {
+  const data = lastGoodTickers?.data;
+  if (!data) return null;
+  let sum = 0, any = false;
+  for (const src of sources) {
+    for (const mk of markets) {
+      const m = data[src] && data[src][mk];
+      const t = m instanceof Map ? m.get(symbol) : null;
+      if (t && t.trades != null) { sum += t.trades; any = true; }
+    }
+  }
+  return any && sum > 0 ? Math.round(sum) : null;
+}
 function heuristicTicket(price) {
   if (!Number.isFinite(price) || price <= 0) return 500;
   return Math.min(15000, Math.max(120, price * 0.08));
@@ -398,6 +415,7 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
   let candles = mergeCandleStreams(streams);
   await pushMetaStream({ symbol, intervalSec, sources, markets, candles, before, used, errors });
   if (candles.length > limit) candles = candles.slice(-limit);
+  fillMissingTrades(candles, tickerTrades24(symbol, sources, markets));
   return { candles, sources: used, errors };
 }
 
@@ -440,6 +458,7 @@ async function getKlines(params) {
       await pushMetaStream({ symbol, intervalSec: sec, sources, markets, candles, before, used, errors });
       if (before) candles = candles.filter(k => k.t < before);
       if (candles.length > fullLimit) candles = candles.slice(-fullLimit);
+      fillMissingTrades(candles, tickerTrades24(symbol, sources, markets));
       return { mode, symbol, interval, candles, sources: used, errors };
     }
     const res = await buildLiveKlines({ symbol, intervalSec: sec, sources, markets, limit: fullLimit, before });
