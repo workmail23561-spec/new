@@ -817,7 +817,15 @@ let levelsToken = 0;
 
 function clearLevelOverlays() {
   if (!chart) return;
-  try { chart.removeOverlay(o => !!(o && o.extendData && o.extendData.isLevel)); } catch {}
+  try {
+    // реальный klinecharts НЕ понимает предикат в removeOverlay (молча ничего
+    // не удаляет → линии копились при каждой перерисовке) — снимаем по id
+    for (const o of chart.getOverlays()) {
+      if (o && o.extendData && typeof o.extendData === 'object' && o.extendData.isLevel) {
+        try { chart.removeOverlay({ id: o.id }); } catch {}
+      }
+    }
+  } catch {}
 }
 
 function levelStyles(lv) {

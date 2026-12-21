@@ -503,7 +503,7 @@ function computeLevels(candles, priceNow) {
 
   const K = 2;
   const freshFrom = Math.floor(n * 0.3); // касание «свежее», если пивот в последних70% окна
-  const pivots = [];
+  const highs = [], lows = [];
   for (let i = K; i < n - K; i++) {
     let isH = true, isL = true;
     for (let j = i - K; j <= i + K; j++) {
@@ -512,62 +512,78 @@ function computeLevels(candles, priceNow) {
       if (candles[j].l <= candles[i].l) isL = false;
       if (!isH && !isL) break;
     }
-    if (isH) pivots.push({ p: candles[i].h, q: candles[i].q || 0, i });
-    if (isL) pivots.push({ p: candles[i].l, q: candles[i].q || 0, i });
+    if (isH) highs.push({ p: candles[i].h, q: candles[i].q || 0, i });
+    if (isL) lows.push({ p: candles[i].l, q: candles[i].q || 0, i });
   }
-  if (pivots.length < 6) return null;
+  if (highs.length + lows.length < 6) return null;
 
-  pivots.sort((a, b) => a.p - b.p);
-  const clusters = [];
-  for (const pv of pivots) {
-    const c = clusters[clusters.length - 1];
-    const isFresh = pv.i >= freshFrom ? 1 : 0;
-    if (c && pv.p - c.hi <= tol) {
-      c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p; c.fresh += isFresh;
-      if (pv.i > c.lastI) c.lastI = pv.i;
-    } else {
-      clusters.push({ sumP: pv.p, n: 1, q: pv.q, hi: pv.p, fresh: isFresh, lastI: pv.i });
+  // Уровень — луч от БЛИЗКИХ пивотов одного типа: R только из хайёв, S только из лоёв
+  const clusterize = (arr, type) => {
+    arr.sort((a, b) => a.p - b.p);
+    const out = [];
+    for (const pv of arr) {
+      const c = out[out.length - 1];
+      const isFresh = pv.i >= freshFrom ? 1 : 0;
+      if (c && pv.p - c.hi <= tol) {
+        c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p; c.fresh += isFresh;
+        if (pv.i > c.lastI) c.lastI = pv.i;
+        if (pv.i < c.minI) c.minI = pv.i;
+        c.own.add(pv.i);
+      } else {
+        out.push({
+          sumP: pv.p, n: 1, q: pv.q, hi: pv.p, fresh: isFresh,
+          lastI: pv.i, minI: pv.i, own: new Set([pv.i]), type
+        });
+      }
     }
-  }
-  const graded = clusters.map(c => ({
-    price: c.sumP / c.n, touches: c.n, fresh: c.fresh, vol: c.q, lastI: c.lastI
+    return out;
+  };
+  const graded = [
+    ...clusterize(highs, 'R'),
+    ...clusterize(lows, 'S')
+  ].map(c => ({
+    price: c.sumP / c.n, touches: c.n, fresh: c.fresh, vol: c.q,
+    type: c.type, minI: c.minI, lastI: c.lastI, own: c.own
   }));
-  // Уровень цел: после последнего касания цена его НЕ пробила (закрытие дальше)
-  // и не «заколола» (шиль глубже 0.25×ATR) — иначе он уже не работает и не показывается
+
+  // Целость: с момента ПЕРВОГО касания (свои свечи-пивоты не считаем) цена
+  // не закрывалась за уровнем (пересечён) и не заходила шильём глубже 0.25×ATR (заколот)
   const intact = l => {
-    const isR = l.price >= price;
-    for (let i = l.lastI + 1; i < n; i++) {
+    const isR = l.type === 'R';
+    for (let i = l.minI; i < n; i++) {
+      if (l.own.has(i)) continue;
       const k = candles[i];
       if (isR) {
-        if (k.c > l.price + atr * 0.05) return false; // пробит закрытием
-        if (k.h > l.price + atr * 0.25) return false; // заколот шильем
+        if (k.c > l.price + atr * 0.10) return false; // пересечён закрытием (с запасом на шум)
+        if (k.h > l.price + atr * 0.35) return false; // заколот шильем
       } else {
-        if (k.c < l.price - atr * 0.05) return false;
-        if (k.l < l.price - atr * 0.25) return false;
+        if (k.c < l.price - atr * 0.10) return false;
+        if (k.l < l.price - atr * 0.35) return false;
       }
     }
     return true;
   };
   // ТОЛЬКО чёткие и качественные: ≥2 касаний, свежее касание, не у самой цены,
-  // и не пробитые/заколотые
+  // и не пересечённые/заколотые
   const levels = graded.filter(l =>
     l.touches >= 2 && l.fresh >= 1 && Math.abs(l.price - price) > atr * 0.3 && intact(l)
   );
-  if (levels.length < 2) return null;
+  if (levels.length < 1) return null; // показываем всё чистое, что есть (хотя бы один уровень)
 
   const maxQ = Math.max(...levels.map(l => l.vol), 1);
   for (const l of levels) {
     l.dist = Math.abs(l.price - price) / price;
-    l.type = l.price >= price ? 'R' : 'S';
     l.strength = Math.round((l.touches + 2 * (l.vol / maxQ)) * 10) / 10;
     l.price = Math.round(l.price * 1e8) / 1e8;
     delete l.vol;
     delete l.lastI;
+    delete l.minI;
+    delete l.own;
   }
   const r = levels.filter(l => l.type === 'R').sort((a, b) => a.price - b.price); // R1 ближе к цене
   const s = levels.filter(l => l.type === 'S').sort((a, b) => b.price - a.price); // S1 ближе к цене
   const top = [...levels].sort((a, b) => b.strength - a.strength || a.dist - b.dist).slice(0, 8);
-  return { price, atr, r: r.slice(0, 4), s: s.slice(0, 4), top, pivots: pivots.length };
+  return { price, atr, r: r.slice(0, 4), s: s.slice(0, 4), top, pivots: highs.length + lows.length };
 }
 
 async function getLevels({ symbol, interval, sources, markets }) {
