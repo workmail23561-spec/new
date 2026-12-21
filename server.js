@@ -572,6 +572,7 @@ function computeLevels(candles, priceNow) {
 
   const maxQ = Math.max(...levels.map(l => l.vol), 1);
   for (const l of levels) {
+    l.ts0 = candles[l.minI].t; // начало луча — свеча первого касания
     l.dist = Math.abs(l.price - price) / price;
     l.strength = Math.round((l.touches + 2 * (l.vol / maxQ)) * 10) / 10;
     l.price = Math.round(l.price * 1e8) / 1e8;

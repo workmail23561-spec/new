@@ -563,6 +563,26 @@ function registerRuler() {
   });
 }
 
+/** Уровень-ЛУЧ: строго от свечи первого касания (пивота) вправо, не бесконечная линия */
+let levelRayRegistered = false;
+function registerLevelRay() {
+  if (levelRayRegistered || !kc || !kc.registerOverlay) return;
+  levelRayRegistered = true;
+  kc.registerOverlay({
+    name: 'csLevelRay',
+    totalStep: 2,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates, bounding }) => {
+      if (!coordinates || !coordinates.length) return [];
+      const a = coordinates[0];
+      // от точки касания до правого края панели
+      return [{ type: 'line', attrs: { coordinates: [a, { x: bounding.width, y: a.y }] } }];
+    }
+  });
+}
+
 function initChart() {
   // Индикатор «Сделки» — столбиками из поля tr
   kc.registerIndicator({
@@ -574,6 +594,7 @@ function initChart() {
     calc: list => list.map(d => ({ trades: Number(d.tr) || 0 }))
   });
   registerRuler();
+  registerLevelRay();
 
   // klinecharts v10: init принимает id БЕЗ '#' либо DOM-элемент
   const chartEl = document.getElementById('chart');
@@ -855,10 +876,11 @@ async function drawLevels() {
     const rTop = [...(data.r || [])].sort((a, b) => b.strength - a.strength).slice(0, 3);
     const sTop = [...(data.s || [])].sort((a, b) => b.strength - a.strength).slice(0, 3);
     for (const lv of [...rTop, ...sTop]) {
+      if (!Number.isFinite(lv.ts0)) continue; // без точки касания луч не рисуем
       try {
         chart.createOverlay({
-          name: 'horizontalStraightLine',
-          points: [{ value: lv.price }],
+          name: 'csLevelRay',
+          points: [{ timestamp: lv.ts0, value: lv.price }],
           extendData: { isLevel: true, type: lv.type, price: lv.price, touches: lv.touches, strength: lv.strength },
           styles: levelStyles(lv)
         });
