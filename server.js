@@ -562,17 +562,11 @@ function computeLevels(candles, priceNow) {
     const out = [];
     for (const pv of arr) {
       const c = out[out.length - 1];
-      const isFresh = pv.i >= freshFrom ? 1 : 0;
       if (c && pv.p - c.hi <= tol) {
-        c.sumP += pv.p; c.n++; c.q += pv.q; c.hi = pv.p; c.fresh += isFresh;
-        if (pv.i > c.lastI) c.lastI = pv.i;
-        if (pv.i < c.minI) c.minI = pv.i;
-        c.own.add(pv.i);
+        c.mem.push(pv);
+        c.hi = pv.p;
       } else {
-        out.push({
-          sumP: pv.p, n: 1, q: pv.q, hi: pv.p, fresh: isFresh,
-          lastI: pv.i, minI: pv.i, own: new Set([pv.i]), type
-        });
+        out.push({ mem: [pv], hi: pv.p, type });
       }
     }
     return out;
@@ -580,10 +574,29 @@ function computeLevels(candles, priceNow) {
   const graded = [
     ...clusterize(highs, 'R'),
     ...clusterize(lows, 'S')
-  ].map(c => ({
-    price: c.sumP / c.n, touches: c.n, fresh: c.fresh, vol: c.q,
-    type: c.type, minI: c.minI, lastI: c.lastI, own: c.own
-  }));
+  ].map(c => {
+    // Якорь — свеча ПЕРВОГО касания (хронологически): цена уровня = её
+    // РЕАЛЬНЫЙ хай/лоу. Раньше цена была средним по кластеру и луч стартовал
+    // в «случайной точке» между тенями, где свечи не было.
+    let anchor = c.mem[0];
+    for (const m of c.mem) if (m.i < anchor.i) anchor = m;
+    // цепочка кластера может «плыть» шире tol — оставляем только пивотов
+    // в допуске от якорной цены, иначе касания не соответствуют уровню
+    const kept = c.mem.filter(m => Math.abs(m.p - anchor.p) <= tol);
+    let vol = 0, fresh = 0, minI = Infinity, lastI = -Infinity;
+    const own = new Set();
+    for (const m of kept) {
+      vol += m.q;
+      if (m.i >= freshFrom) fresh++;
+      if (m.i < minI) minI = m.i;
+      if (m.i > lastI) lastI = m.i;
+      own.add(m.i);
+    }
+    return {
+      price: anchor.p, touches: kept.length, fresh, vol,
+      type: c.type, minI, lastI, own
+    };
+  });
 
   // Целость: с момента ПЕРВОГО касания (свои свечи-пивоты не считаем) цена
   // не закрывалась за уровнем (пересечён) и не заходила шильём глубже 0.25×ATR (заколот)
