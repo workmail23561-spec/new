@@ -54,13 +54,30 @@ export default {
     if (before) params.set('to', String(Math.floor(before / 1000) - 1));
     const data = await fetchJson(`https://api.gateio.ws${path}&${params}`, { timeout: 9000 });
     if (!Array.isArray(data)) return [];
-    // Gate: [t, close, high, low, open, volume, amount(quote)] — обратный порядок OHLC!
-    return data.map(k => ({
-      t: +k[0] * 1000,
-      c: +k[1], h: +k[2], l: +k[3], o: +k[4],
-      v: +k[5],
-      q: num(k[6]) ?? (+k[5] * +k[1]),
-      tr: null
-    })).filter(k => Number.isFinite(k.t)).sort((a, b) => a.t - b.t);
+    // Gate v4: [t, quote_vol, close, high, low, open, base_vol, closed] —
+    // официальный порядок колонок (не OHLC!); старый сдвиг ломал все свечи Gate.
+    // Фьючерсы могут приходить словарём {t,v,c,h,l,o,sum} — парсим оба формата.
+    return data.map(k => {
+      if (Array.isArray(k)) {
+        return {
+          t: +k[0] * 1000,
+          q: +k[1], c: +k[2], h: +k[3], l: +k[4], o: +k[5],
+          v: +k[6],
+          tr: null
+        };
+      }
+      if (k && typeof k === 'object' && k.t != null) {
+        const c = +k.c;
+        return {
+          t: (+k.t) * 1000,
+          c, h: +k.h, l: +k.l, o: +k.o,
+          v: +k.v,
+          q: num(k.sum) ?? (+k.v * c),
+          tr: null
+        };
+      }
+      return null;
+    }).filter(k => k && Number.isFinite(k.t) && Number.isFinite(k.o) && Number.isFinite(k.c))
+      .sort((a, b) => a.t - b.t);
   }
 };

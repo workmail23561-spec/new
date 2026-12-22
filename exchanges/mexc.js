@@ -83,11 +83,13 @@ export default {
       if (before) params.set('endTime', String(before - 1));
       const data = await fetchJson(`https://api.mexc.com/api/v3/klines?${params}`, { timeout: 9000 });
       if (!Array.isArray(data)) return [];
+      // [openTime, open, high, low, close, volume, closeTime, quoteVolume]
+      // k[6] — время закрытия (мс!), оборот quoteVolume — в k[7]
       return data.map(k => ({
         t: +k[0],
         o: +k[1], h: +k[2], l: +k[3], c: +k[4],
         v: +k[5],
-        q: num(k[6]) ?? (+k[5] * +k[4]),
+        q: num(k[7]) ?? (+k[5] * +k[4]),
         tr: num(k[8])
       })).filter(k => Number.isFinite(k.t));
     }
@@ -102,9 +104,25 @@ export default {
     const data = await fetchJson(
       `https://contract.mexc.com/api/v1/contract/kline/${native}?${params}`, { timeout: 9000 }
     );
-    const list = data?.data ?? [];
+    const d = data?.data;
+    // Официальный ответ — объект с ПАРАЛЛЕЛЬНЫМИ массивами:
+    // {time:[], open:[], close:[], high:[], low:[], vol:[], amount:[]}
+    if (d && Array.isArray(d.time)) {
+      return d.time.map((t, i) => {
+        const c = +d.close[i];
+        return {
+          t: (+t) * 1000,
+          o: +d.open[i], h: +d.high[i], l: +d.low[i], c,
+          v: +d.vol[i],
+          q: num(d.amount && d.amount[i]) ?? (+d.vol[i] * c),
+          tr: null
+        };
+      }).filter(k => Number.isFinite(k.t) && Number.isFinite(k.o) && Number.isFinite(k.c))
+        .sort((a, b) => a.t - b.t);
+    }
+    // запасной формат — массив строк [t, o, h, l, c, v, ...]
+    const list = Array.isArray(d) ? d : [];
     return list.map(k => {
-      // [t, o, h, l, c, v, ...] либо объект — парсим оборонительно
       if (Array.isArray(k)) {
         const c = +k[4];
         return {

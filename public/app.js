@@ -778,6 +778,7 @@ function makeLoader() {
       if (poll) clearInterval(poll);
       barPush = callback;
       const tickOnce = async () => {
+        if (document.hidden) return; // скрытая вкладка — не тратим сеть и CPU
         if (!state.selected) return;
         try {
           // ТФ берём из состояния (а не из замыкания) — всегда актуальный открытый график
@@ -899,6 +900,13 @@ function selectSymbol(sym) {
   lastBar = null;         // свеча предыдущей монеты не должна «дотягивать» в новую
   renderTable();
   updateChartHeader();
+  // мягкий фейд при смене символа — график не «прыгает»
+  const swapArea = document.querySelector('.chart-area');
+  if (swapArea) {
+    swapArea.classList.remove('swap');
+    void swapArea.offsetWidth;
+    swapArea.classList.add('swap');
+  }
   const price = lastKnownPrice();
   try {
     chart.setSymbol({ ticker: sym, pricePrecision: pricePrec(price), volumePrecision: 0 });
@@ -969,8 +977,8 @@ function onStreamTick(tk) {
   updateLiveHeader(tk); // шапка — сразу (дешёвый DOM)
   ssePending = tk;
   const now = Date.now();
-  if (now - sseLastRender >= 150) flushStreamTick();
-  else if (!sseTimer) sseTimer = setTimeout(flushStreamTick, 150 - (now - sseLastRender));
+  if (now - sseLastRender >= 100) flushStreamTick(); // троттл бара: 100мс — почти живой поток
+  else if (!sseTimer) sseTimer = setTimeout(flushStreamTick, 100 - (now - sseLastRender));
 }
 
 function flushStreamTick() {
@@ -1335,20 +1343,34 @@ async function boot() {
   await refreshTickers();
   updateAgo();
 
-  setInterval(refreshTickers, 3000); // таблица слева — каждые 3 секунды
-  setInterval(updateAgo, 1000);
-  setInterval(async () => {
-    try {
-      const cfg = await api('/api/bootstrap');
-      if (cfg.mode !== state.mode) {
-        state.mode = cfg.mode;
-        renderModeBadge();
-        refreshTickers();
-      }
-    } catch {}
-  }, 30000);
-  // периодическое сохранение рисунков
-  setInterval(() => saveDrawings(), 5000);
+  // Фоновые таймеры: в скрытой вкладке не едим CPU/сеть,
+  // при возврате фокуса — мгновенное обновление без ожидания тиков
+  let bgTimers = [];
+  const startBg = () => {
+    if (bgTimers.length) return;
+    bgTimers.push(setInterval(refreshTickers, 3000)); // таблица слева — каждые 3 секунды
+    bgTimers.push(setInterval(updateAgo, 1000));
+    bgTimers.push(setInterval(async () => {
+      try {
+        const cfg = await api('/api/bootstrap');
+        if (cfg.mode !== state.mode) {
+          state.mode = cfg.mode;
+          renderModeBadge();
+          refreshTickers();
+        }
+      } catch {}
+    }, 30000));
+    bgTimers.push(setInterval(() => saveDrawings(), 5000)); // периодическое сохранение рисунков
+  };
+  const stopBg = () => { bgTimers.forEach(t => clearInterval(t)); bgTimers = []; };
+  startBg();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { stopBg(); return; }
+    startBg();
+    refreshTickers(); // мгновенно, не дожидаясь 3-секундного тика
+    updateAgo();
+    if (state.selected) fetchTick(state.selected).then(t => applyLivePrice(t)).catch(() => {});
+  });
   window.addEventListener('beforeunload', () => saveDrawings());
 }
 

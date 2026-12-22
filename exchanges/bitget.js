@@ -71,12 +71,13 @@ export default {
     }
     const data = await fetchJson(url, { timeout: 9000 });
     const list = data?.data ?? [];
-    // [ts, open, high, low, close, quoteVolume, baseVolume, usdtVolume] (новые сверху)
+    // [ts, open, high, low, close, base volume, USDT volume, quote volume] —
+    // объём базовый в k[5], оборот (quote/USDT) в k[6] (офиц. документация Bitget v2)
     return list.map(k => ({
       t: +k[0],
       o: +k[1], h: +k[2], l: +k[3], c: +k[4],
-      q: +k[5],
-      v: +k[6],
+      v: +k[5],
+      q: num(k[6]) ?? num(k[7]) ?? (+k[5] * +k[4]),
       tr: num(k[8])
     })).filter(k => Number.isFinite(k.t)).sort((a, b) => a.t - b.t);
   }

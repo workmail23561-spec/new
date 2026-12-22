@@ -59,6 +59,7 @@ const klineHistoryCache = new TtlCache(KLINE_TTL_HISTORY);
 const baseCacheLatest = new TtlCache(BASE_TTL_LATEST);
 const baseCacheHistory = new TtlCache(BASE_TTL_HISTORY);
 const tickCache = new TtlCache(TICK_TTL);
+const tickCacheDemo = new TtlCache(450); // демо считается локально — гоним за500мс-циклом SSE
 const levelsCache = new TtlCache(LEVELS_TTL);
 const volsCache = new TtlCache(60000);   // скан объёмных всплесков — раз в минуту
 function clearAllCaches() {
@@ -484,9 +485,10 @@ async function getKlines(params) {
 // ---------- Живая цена одного символа (для обновления последней свечи графика) ----------
 async function getTick({ symbol, sources, markets }) {
   const key = `${symbol}|${sources.join(',')}|${markets.join(',')}`;
-  const hit = tickCache.get(key);
+  const cache = mode === 'demo' ? tickCacheDemo : tickCache;
+  const hit = cache.get(key);
   if (hit !== undefined) return hit;
-  return tickCache.getOrCompute(key, async () => {
+  return cache.getOrCompute(key, async () => {
     let out = null;
     if (mode === 'demo') {
       const maps = demo.tickers(Date.now());
@@ -571,35 +573,8 @@ function computeLevels(candles, priceNow) {
     }
     return out;
   };
-  const graded = [
-    ...clusterize(highs, 'R'),
-    ...clusterize(lows, 'S')
-  ].map(c => {
-    // Якорь — свеча ПЕРВОГО касания (хронологически): цена уровня = её
-    // РЕАЛЬНЫЙ хай/лоу. Раньше цена была средним по кластеру и луч стартовал
-    // в «случайной точке» между тенями, где свечи не было.
-    let anchor = c.mem[0];
-    for (const m of c.mem) if (m.i < anchor.i) anchor = m;
-    // цепочка кластера может «плыть» шире tol — оставляем только пивотов
-    // в допуске от якорной цены, иначе касания не соответствуют уровню
-    const kept = c.mem.filter(m => Math.abs(m.p - anchor.p) <= tol);
-    let vol = 0, fresh = 0, minI = Infinity, lastI = -Infinity;
-    const own = new Set();
-    for (const m of kept) {
-      vol += m.q;
-      if (m.i >= freshFrom) fresh++;
-      if (m.i < minI) minI = m.i;
-      if (m.i > lastI) lastI = m.i;
-      own.add(m.i);
-    }
-    return {
-      price: anchor.p, touches: kept.length, fresh, vol,
-      type: c.type, minI, lastI, own
-    };
-  });
-
-  // Целость: с момента ПЕРВОГО касания (свои свечи-пивоты не считаем) цена
-  // не закрывалась за уровнем (пересечён) и не заходила шильём глубже 0.25×ATR (заколот)
+  // Целость: с момента старта луча (свои свечи-пивоты не считаем) цена
+  // не закрывалась за уровнем (пересечён) и не заходила шильём глубже 0.35×ATR (заколот)
   const intact = l => {
     const isR = l.type === 'R';
     for (let i = l.minI; i < n; i++) {
@@ -615,11 +590,39 @@ function computeLevels(candles, priceNow) {
     }
     return true;
   };
-  // ТОЛЬКО чёткие и качественные: ≥2 касаний, свежее касание, не у самой цены,
-  // и не пересечённые/заколотые
-  const levels = graded.filter(l =>
-    l.touches >= 2 && l.fresh >= 1 && Math.abs(l.price - price) > atr * 0.3 && intact(l)
-  );
+
+  const graded = [];
+  for (const c of [...clusterize(highs, 'R'), ...clusterize(lows, 'S')]) {
+    // Якорь — свеча-пивот, от которой стартует луч: цена = её РЕАЛЬНЫЙ хай/лоу
+    // (не среднее по кластеру — иначе луч начинался в «случайной точке»).
+    // Идём по касаниям во времени и берём ПЕРВУЮ свечу, с которой уровень
+    // нетронут: пирсинг/пробои ДО неё луча ещё не касаются.
+    const mem = [...c.mem].sort((a, b) => a.i - b.i);
+    for (const anchor of mem) {
+      // цепочка кластера может «плыть» шире tol — оставляем только пивотов
+      // в допуске от якорной цены, иначе касания не соответствуют уровню
+      const kept = mem.filter(m => Math.abs(m.p - anchor.p) <= tol);
+      if (kept.length < 2) continue;
+      let vol = 0, fresh = 0;
+      const own = new Set();
+      for (const m of kept) {
+        vol += m.q;
+        if (m.i >= freshFrom) fresh++;
+        own.add(m.i);
+      }
+      if (fresh < 1) continue;
+      const l = {
+        price: anchor.p, touches: kept.length, fresh, vol,
+        type: c.type, minI: anchor.i, lastI: kept[kept.length - 1].i, own
+      };
+      if (Math.abs(l.price - price) <= atr * 0.3) continue; // слишком близко к цене
+      if (!intact(l)) continue;
+      graded.push(l);
+      break; // первый подходящий якорь кластера
+    }
+  }
+
+  const levels = graded; // уже прошли чёткость (≥2), свежесть, дистанцию и целость
   if (levels.length < 1) return null; // показываем всё чистое, что есть (хотя бы один уровень)
 
   const maxQ = Math.max(...levels.map(l => l.vol), 1);
@@ -752,7 +755,7 @@ async function openPriceStream(req, res, { symbol, sources, markets }) {
           sseBroadcast(st, t);
         }
       } catch {}
-    }, 700);
+    }, 500); // короткий цикл: цена и объём близки к «моментально»
     if (st.timer.unref) st.timer.unref();
 
     // live + Binance: WebSocket сделок — настоящее «моментально» (каждый трейд)
@@ -777,6 +780,39 @@ async function openPriceStream(req, res, { symbol, sources, markets }) {
         ws.onclose = () => { if (st.ws === ws) st.ws = null; };
       } catch {}
     }
+
+    // live + Bybit: WebSocket сделок (publicTrade) — тик цены без REST-опроса;
+    // при любой ошибке поток честно деградирует до REST-цикла ниже
+    if (mode === 'live' && sources.includes('bybit') && typeof WebSocket !== 'undefined') {
+      try {
+        const wsSym = symbol.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        const ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
+        st.ws2 = ws;
+        ws.onopen = () => {
+          try { ws.send(JSON.stringify({ op: 'subscribe', args: ['publicTrade.' + wsSym] })); } catch {}
+        };
+        ws.onmessage = ev => {
+          try {
+            const m = JSON.parse(ev.data);
+            if (!m.topic || !Array.isArray(m.data) || !m.data.length) return;
+            const price = Number(m.data[0].p);
+            if (!Number.isFinite(price)) return;
+            sseBroadcast(st, {
+              price,
+              change: st.last && Number.isFinite(st.last.change) ? st.last.change : null,
+              ts: Date.now()
+            });
+          } catch {}
+        };
+        const bping = setInterval(() => { try { ws.send(JSON.stringify({ op: 'ping' })); } catch {} }, 20000);
+        if (bping.unref) bping.unref();
+        ws.onclose = () => {
+          try { clearInterval(bping); } catch {}
+          if (st.ws2 === ws) st.ws2 = null;
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+      } catch {}
+    }
   }
 
   const ping = setInterval(() => { try { res.write(':ping\n\n'); } catch {} }, 15000);
@@ -789,6 +825,7 @@ async function openPriceStream(req, res, { symbol, sources, markets }) {
       clearInterval(st.timer);
       st.timer = null;
       if (st.ws) { try { st.ws.close(); } catch {} st.ws = null; }
+      if (st.ws2) { try { st.ws2.close(); } catch {} st.ws2 = null; }
       sseStreams.delete(key);
     }
   });

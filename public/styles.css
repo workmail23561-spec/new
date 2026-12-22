@@ -76,7 +76,8 @@ body {
 .chip.on .dot { background: var(--up); box-shadow: 0 0 6px var(--up); }
 
 .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--text3); font-size: 11.5px; font-family: var(--mono); }
-.updated.pulse { color: var(--accent); }
+@keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+.updated.pulse { color: var(--accent); animation: pulseDot .45s ease; }
 
 .btn-meta {
   background: var(--chip); border: 1px solid var(--border2); color: var(--text3);
@@ -226,7 +227,7 @@ body {
 }
 .chart-coin { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .ch-symbol { font-size: 17px; font-weight: 800; letter-spacing: .3px; }
-.ch-price { font-size: 21px; font-weight: 800; font-family: var(--mono); }
+.ch-price { font-size: 21px; font-weight: 800; font-family: var(--mono); transition: color .25s ease; }
 .ch-change { font-size: 13px; font-weight: 800; font-family: var(--mono); padding: 2px 8px; border-radius: 6px; }
 .ch-change.up { color: var(--up); background: rgba(46, 189, 133, .12); }
 .ch-change.down { color: var(--down); background: rgba(246, 70, 93, .12); }
@@ -487,3 +488,38 @@ body {
 .vol-vol { color: #8b93a3; text-align: right; }
 .vol-chg { text-align: right; }
 .vol-empty { padding: 14px 12px; color: #8b93a3; font-size: 13px; }
+
+/* ——— Плавность: появление панелей и переключения ——— */
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(-8px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.modal-card { animation: popIn .16s ease-out; }
+.side-panel { animation: popIn .18s ease-out; }
+.layout { animation: popIn .22s ease-out; }
+.levels-card { animation: popIn .18s ease-out; }
+
+.tab-btn { transition: all .15s ease; }
+.tf-btn { transition: background .12s ease, color .12s ease; }
+.vol-row { transition: background .12s ease; }
+
+/* смена символа: мягкий фейд вместо резкой смены графика */
+@keyframes chartSwap { from { opacity: .3; } to { opacity: 1; } }
+.chart-area.swap { animation: chartSwap .18s ease-out; }
+
+/* аккуратные скроллбары списков уровней и ордеров */
+.lv-scroll::-webkit-scrollbar,
+.side-list::-webkit-scrollbar { width: 8px; }
+.lv-scroll::-webkit-scrollbar-thumb,
+.side-list::-webkit-scrollbar-thumb { background: #2f3b47; border-radius: 4px; }
+.lv-scroll::-webkit-scrollbar-track,
+.side-list::-webkit-scrollbar-track { background: #131920; }
+
+/* уважаем системную настройку «меньше движения» */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
