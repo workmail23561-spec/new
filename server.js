@@ -14,6 +14,7 @@ import { rollupCandles, mergeCandleStreams, fillMissingTrades } from './lib/aggr
 import { demo } from './lib/demo.js';
 import { adapters, adapterList } from './exchanges/index.js';
 import { setMetaDir, getMetaDir, metaAvailable, metaTickers, metaCandles } from './lib/metastock.js';
+import { msAvailable, msCandles, msLastPrice, msSubscribeTrades, msState } from './lib/metascalp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -136,6 +137,40 @@ async function pushMetaStream({ symbol, intervalSec, sources, markets, candles, 
   } catch (e) {
     errors.push({ src: 'metastock', market: 'spot', error: String(e.message || e) });
   }
+}
+
+/**
+ * MetaScalp (запущенный на ПК терминал) в общий ряд — только дозаполнение
+ * отсутствующих бакетов (режим demo/страховка): в живом режиме его свечи
+ * идут полноценным потоком в buildLiveKlines. Терминал выключен — молча выходим.
+ */
+async function pushMetascalpStream({ symbol, intervalSec, sources, markets, candles, before = null, limit = 600, used, errors }) {
+  if (!sources.includes('metascalp')) return;
+  if (!(await msAvailable())) return;
+  let added = 0;
+  for (const market of markets) {
+    try {
+      const { candles: mc } = await msCandles({ symbol, sources, market, intervalSec, limit, before });
+      const have = new Set(candles.map(c => c.t));
+      let filled = 0;
+      for (const c of mc) {
+        if (before != null && c.t >= before) continue;
+        if (!have.has(c.t)) {
+          candles.push(c);
+          have.add(c.t);
+          filled++;
+        }
+      }
+      if (filled > 0) {
+        used.metascalp = used.metascalp || {};
+        used.metascalp[market] = (used.metascalp[market] || 0) + filled;
+        added += filled;
+      }
+    } catch (e) {
+      errors.push({ src: 'metascalp', market, error: String(e.message || e) });
+    }
+  }
+  if (added > 0) candles.sort((a, b) => a.t - b.t);
 }
 
 // ---------- Тикеры ----------
@@ -413,6 +448,28 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
       errors.push({ src, market, error: String(r.reason?.message || r.reason) });
     }
   });
+  // MetaScalp (терминал на этом ПК): полноценный поток свечей через его
+  // локальное API — данные идут через подключения самого терминала.
+  if (sources.includes('metascalp') && (await msAvailable())) {
+    const msJobs = markets.map(async market => {
+      const { candles: mc } = await withTimeout(
+        msCandles({ symbol, sources, market, intervalSec, limit, before }),
+        timeoutMs, `metascalp/${market}`
+      );
+      return { market, candles: mc };
+    });
+    const msResults = await Promise.allSettled(msJobs);
+    msResults.forEach((r, i) => {
+      const market = markets[i];
+      if (r.status === 'fulfilled' && r.value.candles.length) {
+        streams.push(r.value.candles);
+        used.metascalp = used.metascalp || {};
+        used.metascalp[market] = r.value.candles.length;
+      } else if (r.status === 'rejected') {
+        errors.push({ src: 'metascalp', market, error: String(r.reason?.message || r.reason) });
+      }
+    });
+  }
   let candles = mergeCandleStreams(streams);
   await pushMetaStream({ symbol, intervalSec, sources, markets, candles, before, used, errors });
   if (candles.length > limit) candles = candles.slice(-limit);
@@ -457,6 +514,7 @@ async function getKlines(params) {
       }
       let candles = mergeCandleStreams(streams);
       await pushMetaStream({ symbol, intervalSec: sec, sources, markets, candles, before, used, errors });
+      await pushMetascalpStream({ symbol, intervalSec: sec, sources, markets, candles, before, limit: fullLimit, used, errors });
       if (before) candles = candles.filter(k => k.t < before);
       if (candles.length > fullLimit) candles = candles.slice(-fullLimit);
       fillMissingTrades(candles, tickerTrades24(symbol, sources, markets));
@@ -514,6 +572,16 @@ async function getTick({ symbol, sources, markets }) {
       const res = await buildLiveKlines({ symbol, intervalSec: 60, sources, markets, limit: 1, before: null, timeoutMs: 4000 });
       const last = res.candles && res.candles[res.candles.length - 1];
       if (last) out = { price: last.c, change: null, ts: Date.now() };
+    }
+    // MetaScalp (терминал на ПК) — живой источник тика, когда биржи молчат:
+    // последняя сделка из WS-кэша терминала или его последняя свеча
+    if ((!out || !Number.isFinite(out.price)) && sources.includes('metascalp')) {
+      try {
+        const ms = await msLastPrice(symbol, sources, markets);
+        if (ms && Number.isFinite(ms.price)) {
+          out = { price: ms.price, change: ms.change != null ? ms.change : (out ? out.change : null), ts: Date.now() };
+        }
+      } catch {}
     }
     // MetaStock — локальные котировки: работаем как источник тика, когда биржи молчат
     if ((!out || !Number.isFinite(out.price)) && sources.includes('metastock')) {
@@ -813,6 +881,23 @@ async function openPriceStream(req, res, { symbol, sources, markets }) {
         ws.onerror = () => { try { ws.close(); } catch {} };
       } catch {}
     }
+
+    // MetaScalp (терминал на этом ПК): сделки по WebSocket его локального API —
+    // тики через его подключения, без REST-опроса. Только когда источник
+    // выбран один («График: MetaScalp») — иначе с Binance/Bybit дубли
+    // и в demo REST-цикл перебивал бы поток.
+    if (sources.includes('metascalp') && sources.length === 1) {
+      try {
+        st.unsubMs = await msSubscribeTrades({ symbol, sources, markets }, (price, ts) => {
+          if (!st.clients.size) return;
+          sseBroadcast(st, {
+            price,
+            change: st.last && Number.isFinite(st.last.change) ? st.last.change : null,
+            ts: ts || Date.now()
+          });
+        });
+      } catch {}
+    }
   }
 
   const ping = setInterval(() => { try { res.write(':ping\n\n'); } catch {} }, 15000);
@@ -826,6 +911,7 @@ async function openPriceStream(req, res, { symbol, sources, markets }) {
       st.timer = null;
       if (st.ws) { try { st.ws.close(); } catch {} st.ws = null; }
       if (st.ws2) { try { st.ws2.close(); } catch {} st.ws2 = null; }
+      if (st.unsubMs) { try { st.unsubMs(); } catch {} st.unsubMs = null; }
       sseStreams.delete(key);
     }
   });
@@ -944,12 +1030,15 @@ const server = http.createServer(async (req, res) => {
     const p = url.pathname;
 
     if (p === '/api/bootstrap') {
+      const ms = await msState();
       return sendJson(res, {
         mode,
         exchanges: EXCHANGES,
         markets: MARKETS,
         intervals: INTERVALS,
         metastockReady: await metaAvailable(),
+        metascalpReady: ms.ready,
+        metascalpConns: ms.connections,
         now: Date.now()
       });
     }
@@ -957,7 +1046,9 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/settings' && req.method === 'GET') {
       return sendJson(res, {
         metastockDir: getMetaDir(),
-        metastockReady: await metaAvailable()
+        metastockReady: await metaAvailable(),
+        metascalpReady: await msAvailable(),
+        metascalpConns: (await msState()).connections
       });
     }
     if (p === '/api/settings' && (req.method === 'POST' || req.method === 'PUT')) {

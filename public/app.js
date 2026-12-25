@@ -22,6 +22,7 @@ const state = {
   selected: null,
   interval: '5m',
   chartSrc: 'all',        // биржа-источник графика: 'all' = сумма включённых
+  mscalpReady: false,     // запущенный на ПК MetaScalp найден (локальное API)
   tab: 'screener',
   levelsOn: (() => { try { return localStorage.getItem('cs_pro_levels_on') !== '0'; } catch { return true; } })(),
   lv: { ts: 0, items: null, interval: null, timer: null },
@@ -29,7 +30,7 @@ const state = {
   ind: { VOL: true, Trades: true }
 };
 
-const EX_ABBR = { binance: 'BN', bybit: 'BB', okx: 'OK', gate: 'GT', kucoin: 'KC', mexc: 'MX', bitget: 'BG', metastock: 'MS' };
+const EX_ABBR = { binance: 'BN', bybit: 'BB', okx: 'OK', gate: 'GT', kucoin: 'KC', mexc: 'MX', bitget: 'BG', metastock: 'MS', metascalp: 'MSc' };
 const EX_NAME = {}; // заполнится из bootstrap
 
 const $ = s => document.querySelector(s);
@@ -85,6 +86,7 @@ function chartSrcList() {
   if (state.chartSrc && state.chartSrc !== 'all') return [state.chartSrc];
   const list = enabledExList();
   if (state.metaReady && !list.includes('metastock')) list.push('metastock');
+  if (state.mscalpReady && !list.includes('metascalp')) list.push('metascalp');
   return list;
 }
 
@@ -1175,6 +1177,7 @@ async function initMetaSettings() {
       const j = await r.json();
       current = j.metastockDir || '';
       state.metaReady = !!j.metastockReady;
+      if (j.metascalpReady != null) state.mscalpReady = !!j.metascalpReady;
       buildChartSrc(); // появилась/пропала опция «График: MetaStock»
       paint();
       await refreshTickers();
@@ -1196,7 +1199,8 @@ function buildChartSrc() {
   if (!sel) return;
   sel.innerHTML = '<option value="all">График: все биржи</option>' +
     state.exchanges.map(e => `<option value="${e.id}">График: ${e.name}</option>`).join('') +
-    (state.metaReady ? '<option value="metastock">График: MetaStock (локально)</option>' : '');
+    (state.metaReady ? '<option value="metastock">График: MetaStock (локально)</option>' : '') +
+    (state.mscalpReady ? '<option value="metascalp">График: MetaScalp (локально)</option>' : '');
   sel.value = state.chartSrc;
   sel.onchange = () => {
     state.chartSrc = sel.value;
@@ -1322,6 +1326,7 @@ async function boot() {
     state.markets = cfg.markets;
     state.intervals = cfg.intervals;
     state.metaReady = !!cfg.metastockReady;
+    state.mscalpReady = !!cfg.metascalpReady;
     renderModeBadge();
     buildToggles();
     buildTfRow();
@@ -1357,6 +1362,10 @@ async function boot() {
           state.mode = cfg.mode;
           renderModeBadge();
           refreshTickers();
+        }
+        if (!!cfg.metascalpReady !== !!state.mscalpReady) {
+          state.mscalpReady = !!cfg.metascalpReady;
+          buildChartSrc(); // терминал запустили/закрыли — обновить выбор источника
         }
       } catch {}
     }, 30000));
