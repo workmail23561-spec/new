@@ -23,6 +23,7 @@ const state = {
   interval: '5m',
   chartSrc: 'all',        // биржа-источник графика: 'all' = сумма включённых
   mscalpReady: false,     // запущенный на ПК MetaScalp найден (локальное API)
+  mscalpConns: [],        // подключения MetaScalp из bootstrap: [{id,name,exchange,market}]
   tab: 'screener',
   levelsOn: (() => { try { return localStorage.getItem('cs_pro_levels_on') !== '0'; } catch { return true; } })(),
   lv: { ts: 0, items: null, interval: null, timer: null },
@@ -86,8 +87,7 @@ function chartSrcList() {
   if (state.chartSrc && state.chartSrc !== 'all') return [state.chartSrc];
   const list = enabledExList();
   if (state.metaReady && !list.includes('metastock')) list.push('metastock');
-  if (state.mscalpReady && !list.includes('metascalp')) list.push('metascalp');
-  return list;
+  return list; // MetaScalp в «все биржи» не сливается — только отдельными подключениями ниже
 }
 
 async function fetchKlines(symbol, intervalId, limit, before) {
@@ -1178,6 +1178,7 @@ async function initMetaSettings() {
       current = j.metastockDir || '';
       state.metaReady = !!j.metastockReady;
       if (j.metascalpReady != null) state.mscalpReady = !!j.metascalpReady;
+      if (Array.isArray(j.metascalpConns)) state.mscalpConns = j.metascalpConns;
       buildChartSrc(); // появилась/пропала опция «График: MetaStock»
       paint();
       await refreshTickers();
@@ -1197,10 +1198,15 @@ async function initMetaSettings() {
 function buildChartSrc() {
   const sel = el.chSrc;
   if (!sel) return;
+  // каждое подключение MetaScalp — отдельный график своей биржи, не сумма
+  const msOpts = (state.mscalpConns || []).map(c => {
+    const mk = c.market === 'spot' ? 'спот' : c.market === 'futures' ? 'фьючерсы' : '';
+    return `<option value="metascalp:${c.id}">График: MetaScalp · ${c.name || 'подключение ' + c.id}${mk ? ' (' + mk + ')' : ''}</option>`;
+  }).join('');
   sel.innerHTML = '<option value="all">График: все биржи</option>' +
     state.exchanges.map(e => `<option value="${e.id}">График: ${e.name}</option>`).join('') +
     (state.metaReady ? '<option value="metastock">График: MetaStock (локально)</option>' : '') +
-    (state.mscalpReady ? '<option value="metascalp">График: MetaScalp (локально)</option>' : '');
+    msOpts;
   sel.value = state.chartSrc;
   sel.onchange = () => {
     state.chartSrc = sel.value;
@@ -1327,6 +1333,7 @@ async function boot() {
     state.intervals = cfg.intervals;
     state.metaReady = !!cfg.metastockReady;
     state.mscalpReady = !!cfg.metascalpReady;
+    state.mscalpConns = cfg.metascalpConns || [];
     renderModeBadge();
     buildToggles();
     buildTfRow();
@@ -1363,8 +1370,16 @@ async function boot() {
           renderModeBadge();
           refreshTickers();
         }
-        if (!!cfg.metascalpReady !== !!state.mscalpReady) {
+        const msConns = cfg.metascalpConns || [];
+        if (!!cfg.metascalpReady !== !!state.mscalpReady || msConns.length !== (state.mscalpConns || []).length) {
           state.mscalpReady = !!cfg.metascalpReady;
+          state.mscalpConns = msConns;
+          // выбранное подключение MetaScalp исчезло (терминал закрыт) — назад к «все биржи»
+          if (state.chartSrc && state.chartSrc.startsWith('metascalp:') &&
+              !msConns.some(c => 'metascalp:' + c.id === state.chartSrc)) {
+            state.chartSrc = 'all';
+            if (chart) reloadChart();
+          }
           buildChartSrc(); // терминал запустили/закрыли — обновить выбор источника
         }
       } catch {}

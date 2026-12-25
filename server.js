@@ -139,17 +139,33 @@ async function pushMetaStream({ symbol, intervalSec, sources, markets, candles, 
   }
 }
 
+/** Выборка MetaScalp из источников: 'metascalp' = все подключения терминала, 'metascalp:ID' = одно конкретное. */
+function metascalpSel(sources) {
+  let all = false;
+  const ids = [];
+  for (const src of sources || []) {
+    if (src === 'metascalp') all = true;
+    else if (typeof src === 'string' && src.startsWith('metascalp:')) {
+      const id = Number(src.slice('metascalp:'.length));
+      if (Number.isFinite(id) && !ids.includes(id)) ids.push(id);
+    }
+  }
+  return { all, ids, any: all || ids.length > 0, connIds: all ? null : ids };
+}
+const hasMetascalp = sources => metascalpSel(sources).any;
+
 /**
  * MetaScalp (запущенный на ПК терминал) в общий ряд — только дозаполнение
  * отсутствующих бакетов (режим demo/страховка): в живом режиме его свечи
  * идут полноценным потоком в buildLiveKlines. Терминал выключен — молча выходим.
  */
 async function pushMetascalpStream({ symbol, intervalSec, sources, markets, candles, before = null, limit = 600, used, errors }) {
-  if (!sources.includes('metascalp')) return;
+  const sel = metascalpSel(sources);
+  if (!sel.any) return;
   if (!(await msAvailable())) return;
   try {
-    // все подключения терминала по очереди дозаполняют отсутствующие бакеты
-    const all = await msCandlesAll({ symbol, markets, intervalSec, limit, before });
+    // подключения терминала по очереди дозаполняют отсутствующие бакеты
+    const all = await msCandlesAll({ symbol, markets, intervalSec, limit, before, connIds: sel.connIds });
     const have = new Set(candles.map(c => c.t));
     let added = 0;
     for (const { conn, candles: mc } of all) {
@@ -453,10 +469,11 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
   // MetaScalp (терминал на этом ПК): свечи со ВСЕХ подключений бирж,
   // настроенных в терминале, — каждое подключение отдаёт свой поток,
   // если у него есть этот тикер/рынок; потоки сливаются в общий ряд.
-  if (sources.includes('metascalp') && (await msAvailable())) {
+  const msSel = metascalpSel(sources);
+  if (msSel.any && (await msAvailable())) {
     try {
       const all = await withTimeout(
-        msCandlesAll({ symbol, markets, intervalSec, limit, before }),
+        msCandlesAll({ symbol, markets, intervalSec, limit, before, connIds: msSel.connIds }),
         Math.max(timeoutMs, 8000), 'metascalp'
       );
       for (const { conn, candles: mc } of all) {
@@ -574,9 +591,9 @@ async function getTick({ symbol, sources, markets }) {
     }
     // MetaScalp (терминал на ПК) — живой источник тика, когда биржи молчат:
     // последняя сделка из WS-кэша терминала или его последняя свеча
-    if ((!out || !Number.isFinite(out.price)) && sources.includes('metascalp')) {
+    if ((!out || !Number.isFinite(out.price)) && hasMetascalp(sources)) {
       try {
-        const ms = await msLastPrice(symbol, sources, markets);
+        const ms = await msLastPrice(symbol, sources, markets, metascalpSel(sources).connIds);
         if (ms && Number.isFinite(ms.price)) {
           out = { price: ms.price, change: ms.change != null ? ms.change : (out ? out.change : null), ts: Date.now() };
         }
@@ -885,16 +902,19 @@ async function openPriceStream(req, res, { symbol, sources, markets }) {
     // тики через его подключения, без REST-опроса. Только когда источник
     // выбран один («График: MetaScalp») — иначе с Binance/Bybit дубли
     // и в demo REST-цикл перебивал бы поток.
-    if (sources.includes('metascalp') && sources.length === 1) {
+    const msOnly = sources.length === 1 ? metascalpSel(sources) : null;
+    if (msOnly && msOnly.any) {
       try {
-        st.unsubMs = await msSubscribeTrades({ symbol, sources, markets }, (price, ts) => {
+        st.unsubMs = await msSubscribeTrades(
+          { symbol, sources, markets, connId: msOnly.connIds && msOnly.connIds.length ? msOnly.connIds[0] : null },
+          (price, ts) => {
           if (!st.clients.size) return;
           sseBroadcast(st, {
             price,
             change: st.last && Number.isFinite(st.last.change) ? st.last.change : null,
             ts: ts || Date.now()
           });
-        });
+          });
       } catch {}
     }
   }
