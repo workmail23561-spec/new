@@ -14,7 +14,7 @@ import { rollupCandles, mergeCandleStreams, fillMissingTrades } from './lib/aggr
 import { demo } from './lib/demo.js';
 import { adapters, adapterList } from './exchanges/index.js';
 import { setMetaDir, getMetaDir, metaAvailable, metaTickers, metaCandles } from './lib/metastock.js';
-import { msAvailable, msCandles, msLastPrice, msSubscribeTrades, msState } from './lib/metascalp.js';
+import { msAvailable, msCandlesAll, msLastPrice, msSubscribeTrades, msState } from './lib/metascalp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -147,11 +147,12 @@ async function pushMetaStream({ symbol, intervalSec, sources, markets, candles, 
 async function pushMetascalpStream({ symbol, intervalSec, sources, markets, candles, before = null, limit = 600, used, errors }) {
   if (!sources.includes('metascalp')) return;
   if (!(await msAvailable())) return;
-  let added = 0;
-  for (const market of markets) {
-    try {
-      const { candles: mc } = await msCandles({ symbol, sources, market, intervalSec, limit, before });
-      const have = new Set(candles.map(c => c.t));
+  try {
+    // все подключения терминала по очереди дозаполняют отсутствующие бакеты
+    const all = await msCandlesAll({ symbol, markets, intervalSec, limit, before });
+    const have = new Set(candles.map(c => c.t));
+    let added = 0;
+    for (const { conn, candles: mc } of all) {
       let filled = 0;
       for (const c of mc) {
         if (before != null && c.t >= before) continue;
@@ -162,15 +163,16 @@ async function pushMetascalpStream({ symbol, intervalSec, sources, markets, cand
         }
       }
       if (filled > 0) {
+        const mk = conn.market || markets[0] || 'futures';
         used.metascalp = used.metascalp || {};
-        used.metascalp[market] = (used.metascalp[market] || 0) + filled;
+        used.metascalp[mk] = (used.metascalp[mk] || 0) + filled;
         added += filled;
       }
-    } catch (e) {
-      errors.push({ src: 'metascalp', market, error: String(e.message || e) });
     }
+    if (added > 0) candles.sort((a, b) => a.t - b.t);
+  } catch (e) {
+    errors.push({ src: 'metascalp', market: markets[0] || 'futures', error: String(e.message || e) });
   }
-  if (added > 0) candles.sort((a, b) => a.t - b.t);
 }
 
 // ---------- Тикеры ----------
@@ -448,27 +450,24 @@ async function buildLiveKlines({ symbol, intervalSec, sources, markets, limit, b
       errors.push({ src, market, error: String(r.reason?.message || r.reason) });
     }
   });
-  // MetaScalp (терминал на этом ПК): полноценный поток свечей через его
-  // локальное API — данные идут через подключения самого терминала.
+  // MetaScalp (терминал на этом ПК): свечи со ВСЕХ подключений бирж,
+  // настроенных в терминале, — каждое подключение отдаёт свой поток,
+  // если у него есть этот тикер/рынок; потоки сливаются в общий ряд.
   if (sources.includes('metascalp') && (await msAvailable())) {
-    const msJobs = markets.map(async market => {
-      const { candles: mc } = await withTimeout(
-        msCandles({ symbol, sources, market, intervalSec, limit, before }),
-        timeoutMs, `metascalp/${market}`
+    try {
+      const all = await withTimeout(
+        msCandlesAll({ symbol, markets, intervalSec, limit, before }),
+        Math.max(timeoutMs, 8000), 'metascalp'
       );
-      return { market, candles: mc };
-    });
-    const msResults = await Promise.allSettled(msJobs);
-    msResults.forEach((r, i) => {
-      const market = markets[i];
-      if (r.status === 'fulfilled' && r.value.candles.length) {
-        streams.push(r.value.candles);
+      for (const { conn, candles: mc } of all) {
+        streams.push(mc);
+        const mk = conn.market || markets[0] || 'futures';
         used.metascalp = used.metascalp || {};
-        used.metascalp[market] = r.value.candles.length;
-      } else if (r.status === 'rejected') {
-        errors.push({ src: 'metascalp', market, error: String(r.reason?.message || r.reason) });
+        used.metascalp[mk] = (used.metascalp[mk] || 0) + mc.length;
       }
-    });
+    } catch (e) {
+      errors.push({ src: 'metascalp', market: markets[0] || 'futures', error: String(e.message || e) });
+    }
   }
   let candles = mergeCandleStreams(streams);
   await pushMetaStream({ symbol, intervalSec, sources, markets, candles, before, used, errors });
